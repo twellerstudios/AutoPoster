@@ -233,7 +233,9 @@ class TwellerFlow2_Gallery {
         $session_code = $session->tracking_code;
 
         if ( $file['error'] !== UPLOAD_ERR_OK ) {
-            return new WP_Error( 'upload_error', 'Upload failed with error code ' . $file['error'], array( 'status' => 400 ) );
+            // Code 7 (can't write) almost always means the server disk is full.
+            $status = (int) $file['error'] === UPLOAD_ERR_CANT_WRITE ? 507 : 400;
+            return new WP_Error( 'upload_error', TwellerFlow2_Storage_Guard::upload_error_message( $file['error'] ), array( 'status' => $status ) );
         }
 
         // Validate file type
@@ -487,6 +489,13 @@ class TwellerFlow2_Gallery {
         // A shared path meant two people downloading at once wrote to one file
         // and the first to finish deleted it from under the second.
         $zip_name = sanitize_file_name( $session->client_name ) . '-photos.zip';
+
+        // The zip is a full copy of the gallery; never let it fill the disk.
+        $needed = 0;
+        foreach ( $photos as $photo ) $needed += (int) @filesize( $gallery_dir . '/' . $photo->filename );
+        $room = TwellerFlow2_Storage_Guard::ensure_room( $needed );
+        if ( is_wp_error( $room ) ) return $room;
+
         $zip_path = self::temp_zip_path( $gallery_dir );
 
         self::prepare_for_large_download();

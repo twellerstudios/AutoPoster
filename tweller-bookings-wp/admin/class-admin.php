@@ -833,14 +833,20 @@ class TwellerFlow2_Admin {
 
         // Sessions that already have gallery photos or are in a late stage
         $sessions_with_galleries = $wpdb->get_results(
-            "SELECT s.*, COUNT(g.id) as gallery_count
+            // No GROUP BY across s.* — the TEXT columns force MySQL into an
+            // on-disk temp table, so on a nearly full disk this list came back
+            // empty while every gallery still worked. A correlated count
+            // needs no temp table at all.
+            "SELECT s.*, (SELECT COUNT(*) FROM $gallery_table g WHERE g.session_id = s.id) AS gallery_count
              FROM $sessions_table s
-             LEFT JOIN $gallery_table g ON g.session_id = s.id
-             GROUP BY s.id
-             HAVING gallery_count > 0 OR s.current_stage IN ('edited', 'delivering', 'delivered')
+             WHERE s.current_stage IN ('edited', 'delivering', 'delivered')
+                OR EXISTS (SELECT 1 FROM $gallery_table g2 WHERE g2.session_id = s.id)
              ORDER BY s.updated_at DESC
              LIMIT 50"
         );
+        // A failed query must not look like "no galleries yet".
+        $galleries_db_error = $wpdb->last_error;
+
 
         // All sessions for the manual upload dropdown
         $all_sessions = $wpdb->get_results(

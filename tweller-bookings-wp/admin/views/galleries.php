@@ -193,6 +193,10 @@
     })(jQuery);
     </script>
 
+    <?php if ( ! empty( $galleries_db_error ) ) : ?>
+        <div class="notice notice-error"><p><strong>The gallery list couldn't be loaded</strong> — the database reported: <code><?php echo esc_html( $galleries_db_error ); ?></code>. This usually means the server's disk is full. Galleries themselves are not affected.</p></div>
+    <?php endif; ?>
+
     <?php if ( empty( $sessions_with_galleries ) ) : ?>
         <div class="tf2-card">
             <p style="text-align:center; color:#6B7280; padding:40px 0;">

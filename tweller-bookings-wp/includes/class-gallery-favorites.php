@@ -263,6 +263,11 @@ class TwellerFlow2_Gallery_Favorites {
         // own favourites at once collided on one file.
         $zip_path    = TwellerFlow2_Gallery::temp_zip_path( $gallery_dir );
 
+        $needed = 0;
+        foreach ( $liked as $filename ) $needed += (int) @filesize( trailingslashit( $gallery_dir ) . $filename );
+        $room = TwellerFlow2_Storage_Guard::ensure_room( $needed );
+        if ( is_wp_error( $room ) ) return $room;
+
         if ( ! class_exists( 'ZipArchive' ) ) {
             return new WP_Error( 'no_zip', 'Downloads are unavailable on this server.', array( 'status' => 500 ) );
         }

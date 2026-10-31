@@ -223,7 +223,7 @@ class TwellerFlow2_Culling {
 
         $file = $files['photo'];
         if ( $file['error'] !== UPLOAD_ERR_OK ) {
-            return new WP_Error( 'upload_error', 'Upload failed', array( 'status' => 400 ) );
+            return new WP_Error( 'upload_error', TwellerFlow2_Storage_Guard::upload_error_message( $file['error'] ), array( 'status' => (int) $file['error'] === UPLOAD_ERR_CANT_WRITE ? 507 : 400 ) );
         }
 
         // Validate type
@@ -1100,7 +1100,7 @@ class TwellerFlow2_Culling {
 
         $file = $files['photo'];
         if ( $file['error'] !== UPLOAD_ERR_OK ) {
-            return new WP_Error( 'upload_error', 'Upload failed', array( 'status' => 400 ) );
+            return new WP_Error( 'upload_error', TwellerFlow2_Storage_Guard::upload_error_message( $file['error'] ), array( 'status' => (int) $file['error'] === UPLOAD_ERR_CANT_WRITE ? 507 : 400 ) );
         }
 
         $allowed = array( 'image/jpeg', 'image/jpg', 'image/png', 'image/webp' );

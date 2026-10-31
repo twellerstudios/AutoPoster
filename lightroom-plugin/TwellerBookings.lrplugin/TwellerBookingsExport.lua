@@ -43,10 +43,43 @@ local function urlencode( s )
     return s
 end
 
---- Minimal JSON string value extractor
+--- UTF-8 bytes for a \uXXXX code point (BMP is all a name ever needs).
+local function utf8char( n )
+    if n < 0x80 then return string.char( n ) end
+    if n < 0x800 then
+        return string.char( 0xC0 + math.floor( n / 64 ), 0x80 + n % 64 )
+    end
+    return string.char( 0xE0 + math.floor( n / 4096 ), 0x80 + math.floor( n / 64 ) % 64, 0x80 + n % 64 )
+end
+
+--- Undo JSON string escapes. WordPress sends "/" as "\/" and accented
+--- letters as "\u00e9"; showing those raw is where the stray backslash in
+--- names like "BEAZER\/SUPERNORMAL" came from.
+local function jsonUnescape( s )
+    s = s:gsub( '\\u(%x%x%x%x)', function( hex ) return utf8char( tonumber( hex, 16 ) ) end )
+    return ( s:gsub( '\\(.)', { ['/'] = '/', ['"'] = '"', ['\\'] = '\\', n = '\n', r = '', t = ' ', b = '', f = '' } ) )
+end
+
+--- JSON string value extractor: handles escaped quotes inside the value and
+--- returns it decoded.
 local function jsonValue( json, key )
     if not json then return nil end
-    return json:match( '"' .. key .. '"%s*:%s*"([^"]*)"' )
+    local _, stop = json:find( '"' .. key .. '"%s*:%s*"' )
+    if not stop then return nil end
+    local i, parts = stop + 1, {}
+    while i <= #json do
+        local c = json:sub( i, i )
+        if c == '\\' then
+            parts[#parts + 1] = json:sub( i, i + 1 )
+            i = i + 2
+        elseif c == '"' then
+            return jsonUnescape( table.concat( parts ) )
+        else
+            parts[#parts + 1] = c
+            i = i + 1
+        end
+    end
+    return nil
 end
 
 local function jsonBool( json, key )

@@ -85,6 +85,49 @@ class TwellerFlow2_Session {
         return $code;
     }
 
+    /**
+     * Whether the sessions table has a column. Columns added after launch
+     * (session_type, attribution) are only written once the upgrade has
+     * actually created them — an insert naming a missing column fails
+     * outright, and a booking must never be lost to a half-run migration.
+     */
+    public static function has_column( $name ) {
+        global $wpdb;
+        $cols = wp_cache_get( 'tf2_session_columns', 'tweller' );
+        if ( ! is_array( $cols ) ) {
+            $cols = (array) $wpdb->get_col( 'SHOW COLUMNS FROM `' . $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS . '`' );
+            wp_cache_set( 'tf2_session_columns', $cols, 'tweller' );
+        }
+        return in_array( $name, $cols, true );
+    }
+
+    public static function forget_columns() {
+        wp_cache_delete( 'tf2_session_columns', 'tweller' );
+    }
+
+    /** Drop late-added columns this database doesn't have yet. */
+    private static function only_existing_columns( $data ) {
+        foreach ( array( 'session_type', 'attribution' ) as $col ) {
+            if ( array_key_exists( $col, $data ) && ! self::has_column( $col ) ) unset( $data[ $col ] );
+        }
+        return $data;
+    }
+
+    /** Display name of a session's type ("Grads"), or '' when not recorded. */
+    public static function session_type_label( $session ) {
+        $key = is_object( $session ) ? (string) ( $session->session_type ?? '' ) : (string) $session;
+        if ( $key === '' ) return '';
+        $types = get_option( 'tweller_flow_2_session_types', array() );
+        return $types[ $key ]['name'] ?? ucwords( str_replace( array( '_', '-' ), ' ', $key ) );
+    }
+
+    /** Decoded attribution (utm_*, fbclid, landing page…) or an empty array. */
+    public static function attribution( $session ) {
+        $raw = is_object( $session ) ? (string) ( $session->attribution ?? '' ) : '';
+        $data = $raw !== '' ? json_decode( $raw, true ) : null;
+        return is_array( $data ) ? $data : array();
+    }
+
     public static function create( $data ) {
         global $wpdb;
         $table = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
@@ -104,6 +147,7 @@ class TwellerFlow2_Session {
             'client_email'       => sanitize_email( $data['client_email'] ?? '' ),
             'client_phone'       => sanitize_text_field( $data['client_phone'] ?? '' ),
             'package_type'       => sanitize_text_field( $data['package_type'] ?? 'mini' ),
+            'session_type'       => sanitize_key( $data['session_type'] ?? '' ),
             'session_date'       => $session_date,
             'session_time'       => ! empty( $data['session_time'] ) ? $data['session_time'] : null,
             'location'           => sanitize_text_field( $data['location'] ?? '' ),
@@ -120,11 +164,12 @@ class TwellerFlow2_Session {
             'photo_count'        => 0,
             'notes'              => sanitize_textarea_field( $data['notes'] ?? '' ),
             'surecart_order_id'  => sanitize_text_field( $data['surecart_order_id'] ?? '' ),
+            'attribution'        => ! empty( $data['attribution'] ) && is_array( $data['attribution'] ) ? wp_json_encode( $data['attribution'] ) : '',
             'created_at'         => current_time( 'mysql' ),
             'updated_at'         => current_time( 'mysql' ),
         );
 
-        $wpdb->insert( $table, $insert_data );
+        $wpdb->insert( $table, self::only_existing_columns( $insert_data ) );
         $session_id = $wpdb->insert_id;
 
         if ( $session_id ) {
@@ -335,6 +380,7 @@ class TwellerFlow2_Session {
         }
 
         $data['updated_at'] = current_time( 'mysql' );
+        $data   = self::only_existing_columns( $data );
         $result = $wpdb->update( $table, $data, array( 'id' => $id ) );
 
         // Fire only on a real change, so the many callers that rewrite a field

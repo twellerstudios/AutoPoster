@@ -304,6 +304,8 @@ class TwellerFlow2_Photo_Automation {
             'upcoming'      => $upcoming ?: array(),
             'attention'     => $attention,
             'booking_url'   => self::get_booking_page_url(),
+            // Per-session links for the app's "Share booking link" picker.
+            'booking_links' => class_exists( 'TwellerFlow2_Booking_Links' ) ? TwellerFlow2_Booking_Links::all_links() : array(),
             'packages'      => self::get_packages_list(),
         ));
     }

@@ -25,7 +25,108 @@ const tfBooking = {
         this.wireWhyModal();
         this.wirePersistence();
         this.syncConsentSelection();
+        this.captureAttribution();
         this.restoreState();
+        this.applyDeepLink();
+    },
+
+    // ── Per-session links (/book-us/grads/, /book-us/grads/full/) ──
+    // A link that names a session opens on it — and on its package when it
+    // names one too — instead of the full menu.
+
+    applyDeepLink() {
+        const tb   = window.twellerBooking;
+        const app  = document.getElementById('tweller-booking-app');
+        const key  = (app && app.dataset.session) || tb.preselect || '';
+        const pkgK = (app && app.dataset.package) || tb.preselectPackage || '';
+        const type = key ? (tb.sessionTypes || {})[key] : null;
+        if (!type || key === 'weddings') { this.syncUrl(); return; }
+
+        const pkg = pkgK ? (tb.packages || {})[pkgK] : null;
+        const allowed = type.allowed_packages || [];
+        const pkgOk = pkg && (!allowed.length || allowed.includes(pkgK));
+
+        // A saved draft for this same session (and package) is further along
+        // than the link — keep the visitor's progress.
+        if (this.selectedSessionTypeKey === key && (!pkgOk || this.selectedPackageKey === pkgK)) {
+            this.syncUrl();
+            return;
+        }
+
+        const notice = document.getElementById('tf2-resume-notice');
+        if (notice) notice.style.display = 'none';
+        this.selectSessionType(key, type);
+        if (pkgOk) this.selectPackage(pkgK, pkg);
+    },
+
+    // Mirror the current pick in the address bar, so whatever is on screen
+    // can be copied and sent as-is. replaceState, not pushState: the browser
+    // Back button keeps leaving the page exactly as it always has.
+    syncUrl() {
+        const tb = window.twellerBooking;
+        if (!tb.bookingUrl || !window.history || !history.replaceState) return;
+        try {
+            const base = new URL(tb.bookingUrl, location.href);
+            // Only on the booking page itself — a landing page that embeds the
+            // form keeps its own address.
+            const basePath = base.pathname.replace(/\/+$/, '');
+            if (location.pathname.replace(/\/+$/, '').indexOf(basePath) !== 0) return;
+
+            const key = this.step >= 2 ? this.selectedSessionTypeKey : null;
+            const pkg = this.step >= 3 ? this.selectedPackageKey : null;
+            let target = base.href;
+            if (key && pkg && tb.packageLinks && tb.packageLinks[key] && tb.packageLinks[key][pkg]) {
+                target = tb.packageLinks[key][pkg];
+            } else if (key && tb.links && tb.links[key]) {
+                target = tb.links[key];
+            }
+
+            const next = new URL(target, location.href);
+            // Carry ad parameters along; drop our own, which the target sets.
+            new URLSearchParams(location.search).forEach((v, k) => {
+                if (k === 'session' || k === 'package') return;
+                if (!next.searchParams.has(k)) next.searchParams.set(k, v);
+            });
+            if (next.href !== location.href) history.replaceState(history.state, '', next.href);
+        } catch (e) { /* never let the address bar break the booking */ }
+    },
+
+    // ── Ad / link attribution ──────────────────────────
+    // Remember where the visitor came from (utm_*, fbclid…) so the booking
+    // records which ad or shared link produced it — even if they browse away
+    // and come back days later to finish. The latest ad click wins.
+
+    attrKey() { return 'tf_booking_attr_v1'; },
+
+    captureAttribution() {
+        try {
+            const q = new URLSearchParams(location.search);
+            const keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid'];
+            const fromAd = keys.some((k) => q.get(k));
+            const saved = this.readAttribution();
+            if (!fromAd && saved) return;
+
+            const rec = { at: Date.now(), landing: location.href.split('#')[0] };
+            keys.forEach((k) => { if (q.get(k)) rec[k] = q.get(k).slice(0, 200); });
+            if (document.referrer) rec.referrer = document.referrer;
+            const tb = window.twellerBooking;
+            if (tb.preselect) rec.link = tb.preselect;
+            localStorage.setItem(this.attrKey(), JSON.stringify(rec));
+        } catch (e) {}
+    },
+
+    readAttribution() {
+        try {
+            const rec = JSON.parse(localStorage.getItem(this.attrKey()) || 'null');
+            if (!rec || Date.now() - (rec.at || 0) > 30 * 24 * 60 * 60 * 1000) return null;
+            return rec;
+        } catch (e) { return null; }
+    },
+
+    // Meta Pixel / Google tag, only if the site has them installed.
+    trackEvent(name, params) {
+        try { if (typeof window.fbq === 'function') window.fbq('track', name, params || {}); } catch (e) {}
+        try { if (typeof window.gtag === 'function') window.gtag('event', name, params || {}); } catch (e) {}
     },
 
     // ── "Why is there a privacy fee?" ──────────────────
@@ -261,6 +362,7 @@ const tfBooking = {
         this.renderPackages();
         this.goToStep(2);
         this.saveState();
+        this.trackEvent('ViewContent', { content_name: type.name, content_category: 'Session' });
     },
 
     renderPackages() {
@@ -394,6 +496,8 @@ const tfBooking = {
         document.querySelector(`.tf2-step[data-step="${this.step}"]`).classList.add('completed');
         
         this.step = num;
+        this.renderStepContext();
+        this.syncUrl();
         
         document.getElementById(`tf2-step-${this.step}`).style.display = 'block';
         document.querySelector(`.tf2-step[data-step="${this.step}"]`).classList.add('active');
@@ -406,6 +510,22 @@ const tfBooking = {
                 el.classList.remove('active');
                 el.classList.remove('completed');
             }
+        }
+    },
+
+    // Which session the visitor is booking, above the package and date
+    // steps. The package cards (Mini / Full / Extended) are shared by every
+    // session type, so without this nothing on screen says whether this is
+    // a Grad shoot, 1-year photos, etc.
+    renderStepContext() {
+        const session = this.selectedSessionData ? this.selectedSessionData.name : '';
+        const pkg = this.selectedPackageData ? this.selectedPackageData.name.split('—')[0].trim() : '';
+        const labels = { 2: session, 3: [session, pkg].filter(Boolean).join(' · ') };
+        for (const n of [2, 3]) {
+            const el = document.getElementById(`tf2-step-${n}-context`);
+            if (!el) continue;
+            el.textContent = labels[n];
+            el.style.display = labels[n] ? '' : 'none';
         }
     },
 
@@ -457,7 +577,8 @@ const tfBooking = {
             package_type: this.selectedPackageKey,
             session_date: this.selectedDate,
             session_time: this.selectedTimeStr,
-            image_consent: (document.querySelector('input[name="tf2_image_consent"]:checked') || {}).value || 'limited'
+            image_consent: (document.querySelector('input[name="tf2_image_consent"]:checked') || {}).value || 'limited',
+            attribution: this.readAttribution() || {}
         };
 
         const loading = document.getElementById('tf2-booking-loading');
@@ -492,6 +613,11 @@ const tfBooking = {
             
             if (data.success) {
                 this.clearState();
+                try { localStorage.removeItem(this.attrKey()); } catch (e) {}
+                this.trackEvent('Lead', {
+                    content_name: (this.selectedSessionData ? this.selectedSessionData.name : '') +
+                        (this.selectedPackageData ? ' — ' + this.selectedPackageData.name : '')
+                });
                 // Redirect to tracker page!
                 let tUrl = window.twellerBooking.trackerUrl;
                 let sep = tUrl.includes('?') ? '&' : '?';

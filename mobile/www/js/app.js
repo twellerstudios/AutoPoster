@@ -394,18 +394,36 @@
         view.appendChild(screen);
     }
 
+    // Pick which link to send: the whole booking page, or one session type
+    // (/book-us/grads/) that opens straight on that session's packages.
     function shareBookingLink() {
-        var url = (state.overview && state.overview.booking_url) || '';
-        if (!url) {
+        var ov = state.overview;
+        if (!ov || !ov.booking_url) {
             var cache = TwellerApi.cachedOverview();
-            url = (cache && cache.data && cache.data.booking_url) || '';
+            ov = (cache && cache.data) || ov || {};
         }
+        var url = ov.booking_url || '';
         if (!url) { toast('No booking page found on the website yet.', 4500); return; }
 
+        var links = ov.booking_links || [];
+        if (!links.length) { sendBookingLink(url, ''); return; }
+
+        var buttons = [{ label: 'All sessions (main booking page)', cls: 'btn--primary', fn: function () { sendBookingLink(url, ''); } }];
+        links.forEach(function (l) {
+            buttons.push({ label: esc(l.name), fn: function () { sendBookingLink(l.url, l.name); } });
+        });
+        buttons.push({ label: 'Cancel' });
+        sheet('Share which booking link?', buttons);
+    }
+
+    function sendBookingLink(url, sessionName) {
+        var text = sessionName
+            ? 'Book your ' + sessionName + ' session with Tweller Studios here:'
+            : 'Book your photo session with Tweller Studios here:';
         if (navigator.share) {
             navigator.share({
                 title: 'Book a session with Tweller Studios',
-                text: 'Book your photo session with Tweller Studios here:',
+                text: text,
                 url: url
             }).catch(function () {});
         } else if (navigator.clipboard && navigator.clipboard.writeText) {

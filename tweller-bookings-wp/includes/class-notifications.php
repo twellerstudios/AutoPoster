@@ -110,7 +110,13 @@ class TwellerFlow2_Notifications {
         $rows  = self::email_detail_row( 'Client', esc_html( $session->client_name ) );
         if ( $session->client_email ) $rows .= self::email_detail_row( 'Email', esc_html( $session->client_email ) );
         if ( $session->client_phone ) $rows .= self::email_detail_row( 'Phone', esc_html( $session->client_phone ) );
+        $type_label = TwellerFlow2_Session::session_type_label( $session );
+        if ( $type_label ) $rows .= self::email_detail_row( 'Session', esc_html( $type_label ) );
         $rows .= self::email_detail_row( 'Package', esc_html( $pkg_name ) );
+        if ( class_exists( 'TwellerFlow2_Booking_Links' ) ) {
+            $attr = TwellerFlow2_Session::attribution( $session );
+            if ( $attr ) $rows .= self::email_detail_row( 'Booked from', esc_html( TwellerFlow2_Booking_Links::describe( $attr ) ) );
+        }
         if ( $session->session_date ) {
             $rows .= self::email_detail_row( 'Date', date( 'l, F j, Y', strtotime( $session->session_date ) ) );
         }

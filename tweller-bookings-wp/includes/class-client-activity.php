@@ -73,6 +73,12 @@ class TwellerFlow2_Client_Activity {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
 
+        // The studio previewing a gallery must not stamp "client first
+        // viewed" or fire the client-download alerts below.
+        if ( current_user_can( 'manage_options' ) ) {
+            return rest_ensure_response( array( 'ok' => true, 'studio' => true ) );
+        }
+
         // Rate-limit: don't log the same event type more than once per 5 minutes per IP
         global $wpdb;
         $table = $wpdb->prefix . self::TABLE;
@@ -128,6 +134,9 @@ class TwellerFlow2_Client_Activity {
     // ── Internal ──────────────────────────────────────
 
     public static function log( $session_id, $session_code, $event_type, $detail = '' ) {
+        // The studio checking a gallery is not client activity.
+        if ( current_user_can( 'manage_options' ) ) return;
+
         global $wpdb;
         $table = $wpdb->prefix . self::TABLE;
 

@@ -75,6 +75,16 @@
             <hr class="tf2-separator">
             <div class="tf2-section-title">Session Details</div>
 
+            <div class="tf2-field">
+                <label class="tf2-field__label">Session Type</label>
+                <select name="session_type">
+                    <option value="">— Choose —</option>
+                    <?php foreach ( (array) get_option( 'tweller_flow_2_session_types', array() ) as $tf2_st_key => $tf2_st ) : ?>
+                        <option value="<?php echo esc_attr( $tf2_st_key ); ?>"><?php echo esc_html( $tf2_st['name'] ?? $tf2_st_key ); ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+
             <div class="tf2-row--3">
                 <div class="tf2-field">
                     <label class="tf2-field__label">Package</label>

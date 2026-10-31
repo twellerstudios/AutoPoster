@@ -231,6 +231,11 @@ class TwellerFlow2_Admin {
                 'estimated_delivery' => sanitize_text_field( $_POST['estimated_delivery'] ?? '' ),
                 'notes'          => sanitize_textarea_field( $_POST['notes'] ),
             );
+            if ( isset( $_POST['session_type'] ) ) {
+                $tf2_types = get_option( 'tweller_flow_2_session_types', array() );
+                $tf2_st    = sanitize_key( $_POST['session_type'] );
+                $update_data['session_type'] = isset( $tf2_types[ $tf2_st ] ) ? $tf2_st : '';
+            }
             TwellerFlow2_Session::update( $id, $update_data );
 
             // Payment status / date / time may have changed — re-sync Google Calendar

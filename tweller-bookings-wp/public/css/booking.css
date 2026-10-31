@@ -110,6 +110,20 @@
     color: var(--tf-accent);
 }
 
+/* Selected session type, above the package / date step headings */
+.tf2-step-context {
+    margin: 0 0 4px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--tf-accent);
+}
+
+.tf2-step-context + h3 {
+    margin-top: 0;
+}
+
 /* Packages Grid */
 .tf2-packages-grid {
     display: grid;

@@ -182,6 +182,13 @@ class TwellerFlow2_Booking_API {
         ));
     }
 
+    /** A configured session-type key, or '' — never free text from the client. */
+    private static function valid_session_type( $key ) {
+        $key   = sanitize_key( (string) $key );
+        $types = get_option( 'tweller_flow_2_session_types', array() );
+        return ( $key !== '' && isset( $types[ $key ] ) ) ? $key : '';
+    }
+
     public static function rest_create_booking( $request ) {
         $data = $request->get_json_params();
 
@@ -211,6 +218,8 @@ class TwellerFlow2_Booking_API {
             'client_email' => $client_email,
             'client_phone' => sanitize_text_field( $data['client_phone'] ?? '' ),
             'package_type' => sanitize_text_field( $data['package_type'] ),
+            'session_type' => self::valid_session_type( $data['session_type'] ?? '' ),
+            'attribution'  => TwellerFlow2_Booking_Links::sanitize_attribution( $data['attribution'] ?? array() ),
             'session_date' => sanitize_text_field( $data['session_date'] ),
             'session_time' => sanitize_text_field( $data['session_time'] ),
             'location' => sanitize_text_field( $data['location'] ?? '' ),

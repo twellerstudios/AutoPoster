@@ -39,7 +39,7 @@
                 <thead>
                     <tr>
                         <th>Client</th>
-                        <th>Package</th>
+                        <th>Session</th>
                         <th>Date</th>
                         <th>Stage</th>
                         <th>Payment</th>
@@ -67,7 +67,15 @@
                                 }
                                 ?>
                             </td>
-                            <td><?php echo esc_html( $pkg_name ); ?></td>
+                            <td>
+                                <?php $tf2_type_label = TwellerFlow2_Session::session_type_label( $s ); ?>
+                                <?php if ( $tf2_type_label ) : ?>
+                                    <strong><?php echo esc_html( $tf2_type_label ); ?></strong>
+                                    <div class="tf2-muted tf2-text-sm"><?php echo esc_html( $pkg_name ); ?></div>
+                                <?php else : ?>
+                                    <?php echo esc_html( $pkg_name ); ?>
+                                <?php endif; ?>
+                            </td>
                             <td>
                                 <?php if ( $s->session_date ) : ?>
                                     <?php echo date( 'M j, Y', strtotime( $s->session_date ) ); ?>

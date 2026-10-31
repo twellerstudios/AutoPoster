@@ -44,6 +44,8 @@ class TwellerFlow2_Tracker_Shortcode {
             'apiUrl'      => rest_url( 'tweller-flow-2/v1/track/' ),
             'galleryUrl'  => rest_url( 'tweller-flow-2/v1/gallery/' ),
             'nonce'       => wp_create_nonce( 'wp_rest' ),
+            // The studio, logged in to WordPress, opens any gallery directly.
+            'isAdmin'     => current_user_can( 'manage_options' ),
             'wipay'       => array(
                 'enabled' => class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled(),
             ),
@@ -128,6 +130,8 @@ class TwellerFlow2_Tracker_Shortcode {
         $packages = get_option( 'tweller_flow_2_packages', array() );
         $pkg = $packages[ $session->package_type ] ?? array();
         $pkg_name = $pkg['name'] ?? ucfirst( $session->package_type );
+        $type_label = TwellerFlow2_Session::session_type_label( $session );
+        if ( $type_label ) $pkg_name = $type_label . ' · ' . $pkg_name;
 
         $stage_icons = array(
             'Reserved'      => '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',

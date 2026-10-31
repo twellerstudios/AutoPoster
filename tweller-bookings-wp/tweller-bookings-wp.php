@@ -3,7 +3,7 @@
  * Plugin Name: Tweller Bookings WP
  * Plugin URI: https://twellerstudios.com
  * Description: Photography session workflow — booking, pipeline tracking, client proof uploads, photo selection portal, gallery delivery, and WiPay payment integration.
- * Version: 3.55.0
+ * Version: 3.56.0
  * Author: Tweller Studios
  * Author URI: https://twellerstudios.com
  * License: GPL v2 or later
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'TWELLER_FLOW_2_VERSION', '3.55.0' );
+define( 'TWELLER_FLOW_2_VERSION', '3.56.0' );
 define( 'TWELLER_FLOW_2_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TWELLER_FLOW_2_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TWELLER_FLOW_2_TABLE_SESSIONS', 'tweller_sessions' );
@@ -36,6 +36,7 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-client-activity.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-culling.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-api.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-shortcode.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-links.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-contacts.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-calendar.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-prints.php';
@@ -138,6 +139,20 @@ function tweller_flow_2_upgrade_check() {
             $wpdb->query( "ALTER TABLE `$sel_table` ADD COLUMN `star_rating` tinyint(1) DEFAULT 1 AFTER `filename`" );
         }
 
+        // Session type (Grads, Maternity…) and ad/link attribution. Both
+        // were never stored, so nothing could say what kind of shoot a
+        // booking was. TwellerFlow2_Session only writes them once present.
+        $sess_table = $wpdb->prefix . 'tweller_sessions';
+        foreach ( array(
+            'session_type' => "varchar(50) DEFAULT '' AFTER `package_type`",
+            'attribution'  => 'text AFTER `surecart_order_id`',
+        ) as $tf2_col => $tf2_def ) {
+            if ( ! $wpdb->get_results( $wpdb->prepare( "SHOW COLUMNS FROM `$sess_table` LIKE %s", $tf2_col ) ) ) {
+                $wpdb->query( "ALTER TABLE `$sess_table` ADD COLUMN `$tf2_col` $tf2_def" );
+            }
+        }
+        TwellerFlow2_Session::forget_columns();
+
         // Widen code columns for friendly Shoot Codes (e.g. 04-July-2024-JohnDoe-Mini)
         $wpdb->query( "ALTER TABLE `{$wpdb->prefix}tweller_sessions` MODIFY `tracking_code` varchar(120) NOT NULL" );
         $wpdb->query( "ALTER TABLE `{$wpdb->prefix}tweller_gallery_photos` MODIFY `session_code` varchar(120) NOT NULL" );
@@ -230,6 +245,7 @@ function tweller_flow_2_init() {
     TwellerFlow2_Culling::init();
     TwellerFlow2_Booking_API::init();
     TwellerFlow2_Booking_Shortcode::init();
+    TwellerFlow2_Booking_Links::init();
     TwellerFlow2_Google_Contacts::init();
     TwellerFlow2_Google_Calendar::init();
     TwellerFlow2_Prints::init();

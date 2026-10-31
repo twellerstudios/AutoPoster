@@ -65,6 +65,23 @@ npm run android:run
 The installed app uses Capacitor's native HTTP, so it can browse the WD drive at
 `http://192.168.60.1` while the phone is on the WD's (internet-less) Wi-Fi.
 
+## Moving to a new phone
+
+The app isn't on the Play Store — it's built from this folder and installed
+straight onto the phone. Nothing lives only on the old phone (sessions,
+galleries and orders are all on the website), so a new phone just needs:
+
+1. On the computer: `git pull`, then in `mobile/` run `npm install`, then
+   `npm run android:init` (first time on this computer — skip if `android/`
+   already exists) or `npm run android:sync`.
+2. On the phone: Settings → About phone → tap **Build number** 7 times, then
+   Settings → Developer options → turn on **USB debugging**. Plug it in and
+   accept the "Allow USB debugging?" prompt.
+3. `npm run android:open`, pick the phone in Android Studio's device list,
+   press **Run ▶**. (Or Build → Build APK, and copy the APK to the phone.)
+4. Open the app → **Settings** → enter the website URL and the automation API
+   key (WordPress → Tweller Bookings → Settings → Folder Watcher → API Key).
+
 ## Field workflow
 
 1. **Before leaving Wi-Fi**: open the app once — sessions and the dashboard cache.

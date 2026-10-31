@@ -40,6 +40,21 @@
             <a href="<?php echo admin_url( 'admin.php?page=tweller-flow-2-sessions' ); ?>" class="tf2-btn tf2-btn--ghost tf2-btn--sm" style="margin-bottom:8px;">&larr; Back to Sessions</a>
             <h1><?php echo esc_html( $session->client_name ); ?></h1>
             <?php
+            $tf2_type_label = TwellerFlow2_Session::session_type_label( $session );
+            $tf2_pkg_opts   = get_option( 'tweller_flow_2_packages', array() );
+            $tf2_pkg_label  = $tf2_pkg_opts[ $session->package_type ]['name'] ?? ucfirst( (string) $session->package_type );
+            // The exact session + package as a link the client can open.
+            $tf2_book_link  = ( ! empty( $session->session_type ) && class_exists( 'TwellerFlow2_Booking_Links' ) )
+                ? TwellerFlow2_Booking_Links::link_for( $session->session_type, $session->package_type )
+                : '';
+            ?>
+            <div style="margin:2px 0 8px; font-size:15px; color:#374151;">
+                <?php if ( $tf2_type_label ) : ?>
+                    <strong style="color:#111827;"><?php echo esc_html( $tf2_type_label ); ?></strong> &middot;
+                <?php endif; ?>
+                <?php echo esc_html( $tf2_pkg_label ); ?>
+            </div>
+            <?php
             if ( class_exists( 'TwellerFlow2_Image_Consent' ) ) {
                 $tf2_consent_badge = TwellerFlow2_Image_Consent::badge_html( $session->id );
                 $tf2_client_credit = TwellerFlow2_Image_Consent::print_credit_balance( $session->client_email );
@@ -63,6 +78,10 @@
                 <a href="<?php echo esc_url( $wa_link ); ?>" target="_blank" class="tf2-btn tf2-btn--whatsapp tf2-btn--sm">WhatsApp</a>
             <?php endif; ?>
             <a href="<?php echo esc_url( $tracker_url ); ?>" target="_blank" class="tf2-btn tf2-btn--secondary tf2-btn--sm">Client View</a>
+            <?php if ( $tf2_book_link ) : ?>
+                <button type="button" class="tf2-btn tf2-btn--secondary tf2-btn--sm" title="<?php echo esc_attr( $tf2_book_link ); ?>"
+                    onclick="navigator.clipboard.writeText(<?php echo esc_attr( wp_json_encode( $tf2_book_link ) ); ?>); this.textContent='Link copied!';">Copy booking link</button>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -258,6 +277,25 @@
                             <span class="tf2-client-info__value"><?php echo esc_html( $session->client_phone ?: '—' ); ?></span>
                         </div>
                         <div class="tf2-client-info__item">
+                            <span class="tf2-client-info__label">Session Type</span>
+                            <span class="tf2-client-info__value"><?php echo esc_html( $tf2_type_label ?: '—' ); ?></span>
+                        </div>
+                        <?php
+                        $tf2_attr = TwellerFlow2_Session::attribution( $session );
+                        if ( $tf2_attr && class_exists( 'TwellerFlow2_Booking_Links' ) ) :
+                            $tf2_attr_bits = array();
+                            foreach ( array( 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term' ) as $tf2_k ) {
+                                if ( ! empty( $tf2_attr[ $tf2_k ] ) ) $tf2_attr_bits[] = $tf2_k . '=' . $tf2_attr[ $tf2_k ];
+                            }
+                            if ( ! empty( $tf2_attr['landing'] ) ) $tf2_attr_bits[] = 'landed on ' . $tf2_attr['landing'];
+                            if ( ! empty( $tf2_attr['referrer'] ) ) $tf2_attr_bits[] = 'from ' . $tf2_attr['referrer'];
+                        ?>
+                        <div class="tf2-client-info__item">
+                            <span class="tf2-client-info__label">Booked From</span>
+                            <span class="tf2-client-info__value" title="<?php echo esc_attr( implode( "\n", $tf2_attr_bits ) ); ?>"><?php echo esc_html( TwellerFlow2_Booking_Links::describe( $tf2_attr ) ); ?></span>
+                        </div>
+                        <?php endif; ?>
+                        <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Package</span>
                             <span class="tf2-client-info__value"><?php
                                 $pkg = $packages[ $session->package_type ] ?? array();
@@ -353,6 +391,15 @@
                                 <label class="tf2-field__label">Members</label>
                                 <input type="number" name="members_count" value="<?php echo $session->members_count; ?>" min="1">
                             </div>
+                        </div>
+                        <div class="tf2-field">
+                            <label class="tf2-field__label">Session Type</label>
+                            <select name="session_type">
+                                <option value="">— Not set —</option>
+                                <?php foreach ( (array) get_option( 'tweller_flow_2_session_types', array() ) as $tf2_st_key => $tf2_st ) : ?>
+                                    <option value="<?php echo esc_attr( $tf2_st_key ); ?>" <?php selected( $session->session_type ?? '', $tf2_st_key ); ?>><?php echo esc_html( $tf2_st['name'] ?? $tf2_st_key ); ?></option>
+                                <?php endforeach; ?>
+                            </select>
                         </div>
                         <div class="tf2-row--3">
                             <div class="tf2-field">

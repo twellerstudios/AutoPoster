@@ -2432,9 +2432,26 @@ a.tf2p-btn {
         border-radius: 18px;
         transform: translate(-50%, -46%) scale(0.98);
         opacity: 0;
-        transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease;
+        /*
+         * Closed, this modal is transparent but still parked dead-centre in
+         * the viewport — exactly where the gallery cover's VIEW GALLERY
+         * button sits. opacity alone leaves it hit-testable, so on desktop
+         * every click landed on an invisible dialog and the button looked
+         * dead (phones were fine: there the sheet slides off-screen).
+         * visibility + pointer-events take it out of hit-testing; the
+         * delayed visibility lets the fade-out still play.
+         */
+        visibility: hidden;
+        pointer-events: none;
+        transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease, visibility 0s linear 0.26s;
     }
-    .tf2p-flow.tf2p-open { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+    .tf2p-flow.tf2p-open {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 1;
+        visibility: visible;
+        pointer-events: auto;
+        transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.2s ease, visibility 0s;
+    }
     .tf2p-flow__handle { display: none; }
 
     .tf2p-photogrid,

@@ -451,6 +451,12 @@
     var visitorToken = '';
     try { visitorToken = localStorage.getItem(VISITOR_KEY) || ''; } catch (e) {}
     var visitorReady = false;      // resolved (resumed or signed in) this session
+
+    // The studio, logged in to WordPress, skips the guest gate entirely: no
+    // name/email and (server-side) no password. Its likes stay on this page
+    // only — the Liked list belongs to the client, not the studio.
+    var isStudio = !!twellerFlow2Tracker.isAdmin;
+    if (isStudio) visitorReady = true;
     var visitorResolvePromise = null; // shared in-flight token resume (warmed on load)
     var likedIds = {};             // photo_id -> true
     var viewMode = 'all';          // 'all' | 'liked'
@@ -550,6 +556,9 @@
                 applyCover(data.cover, photos);
                 heroCover.style.display = '';
             }
+
+            // Studio: straight into the photos, no button press needed.
+            if (isStudio) openGallery();
         })
         .catch(function(err) {
             galleryError = true;
@@ -735,6 +744,13 @@
         if (downloadAll) {
             downloadAll.href = galleryUrl + code + '/download-all'
                 + (galleryToken ? '?token=' + encodeURIComponent(galleryToken) : '');
+            // A plain link carries no X-WP-Nonce, so without this WordPress
+            // treats the studio's download as anonymous and logs it as the
+            // client's.
+            if (isStudio) {
+                downloadAll.href += (downloadAll.href.indexOf('?') === -1 ? '?' : '&')
+                    + '_wpnonce=' + encodeURIComponent(twellerFlow2Tracker.nonce);
+            }
 
             downloadAll.addEventListener('click', function(e) {
                 e.preventDefault();
@@ -745,6 +761,8 @@
 
         wireFavouritesUI();
         refreshLikedUI();
+        // Download Liked zips a signed-in guest's saved list; the studio has none.
+        if (isStudio && downloadLiked) downloadLiked.style.display = 'none';
 
         // Deep link from the Client Dashboard's "View Liked Photos" button
         // (?view=liked) — jump straight to the Liked tab once the grid is up.
@@ -892,6 +910,7 @@
         likedIds[photoId] = next;
         applyLikeState(photoId);
         refreshLikedUI();
+        if (isStudio) return;   // page-only — never written to a client's list
 
         fetch(galleryUrl + code + '/like', {
             method: 'POST',

@@ -118,9 +118,36 @@
             <span style="color:#9CA3AF; font-size:12px;">New packages become tickable in session types after saving.</span>
         </p>
     </form>
+
+    <!-- ══════════ BOOKING LINKS ══════════ -->
+    <?php $tf2_links = class_exists( 'TwellerFlow2_Booking_Links' ) ? TwellerFlow2_Booking_Links::all_links() : array(); ?>
+    <?php if ( $tf2_links ) : ?>
+    <div class="tf2-card tf2-mb-6" id="tf2-booking-links">
+        <h2 style="margin:0 0 6px;">Booking Links</h2>
+        <p class="tf2-description">Each link opens the booking page on that session, packages showing. Send one to a client, or use it in a Facebook / Instagram ad.
+            Add <code>/full/</code> (or another package) to the end to open on a package too.
+            For ads, add tracking tags and every booking will show which ad it came from &mdash; e.g. <code>?utm_source=facebook&amp;utm_medium=paid&amp;utm_campaign=grads-2026</code>.</p>
+        <table class="tf2-links-table">
+            <?php foreach ( $tf2_links as $tf2_l ) : ?>
+            <tr>
+                <td class="tf2-links-table__name"><?php echo esc_html( $tf2_l['name'] ); ?></td>
+                <td><input type="text" readonly value="<?php echo esc_attr( $tf2_l['url'] ); ?>" onclick="this.select();"></td>
+                <td style="white-space:nowrap;">
+                    <button type="button" class="tf2-btn tf2-btn--secondary tf2-btn--sm" onclick="var b=this; navigator.clipboard.writeText(<?php echo esc_attr( wp_json_encode( $tf2_l['url'] ) ); ?>).then(function(){ b.textContent='Copied!'; setTimeout(function(){ b.textContent='Copy'; }, 1500); });">Copy</button>
+                    <a class="tf2-btn tf2-btn--ghost tf2-btn--sm" href="<?php echo esc_url( $tf2_l['url'] ); ?>" target="_blank">Open</a>
+                </td>
+            </tr>
+            <?php endforeach; ?>
+        </table>
+    </div>
+    <?php endif; ?>
 </div>
 
 <style>
+.tf2-links-table { width:100%; border-collapse:collapse; }
+.tf2-links-table td { padding:7px 8px; border-top:1px solid #F3F4F6; vertical-align:middle; }
+.tf2-links-table__name { font-weight:600; white-space:nowrap; width:1%; }
+.tf2-links-table input { width:100%; font-family:monospace; font-size:12px; background:#F9FAFB; }
 .tf2-off-row { border:1px solid #E5E7EB; border-radius:10px; margin-bottom:10px; background:#fff; }
 .tf2-off-row__head { display:flex; align-items:center; gap:10px; padding:10px 14px; }
 .tf2-off-row__grip { display:flex; flex-direction:column; gap:2px; }

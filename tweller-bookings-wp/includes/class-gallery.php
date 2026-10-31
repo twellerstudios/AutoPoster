@@ -352,10 +352,11 @@ class TwellerFlow2_Gallery {
         $has_password  = ! empty( $password_hash );
         $is_unlocked   = false;
 
-        if ( $has_password && $token ) {
-            $is_unlocked = self::verify_token( $session->id, $token );
-        } elseif ( ! $has_password ) {
+        if ( ! $has_password || current_user_can( 'manage_options' ) ) {
+            // The studio never has to type a client's gallery password.
             $is_unlocked = true;
+        } elseif ( $token ) {
+            $is_unlocked = self::verify_token( $session->id, $token );
         }
 
         // Show gallery once images are uploaded or delivered

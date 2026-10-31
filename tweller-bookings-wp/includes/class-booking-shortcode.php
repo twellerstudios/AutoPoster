@@ -31,11 +31,28 @@ class TwellerFlow2_Booking_Shortcode {
         }
         $packages = get_option('tweller_flow_2_packages', array());
         
+        // Per-session links (/book-us/grads/full/): the page opens on the
+        // session (and package) the link names, and the address bar follows
+        // every pick so whatever is on screen can be copied and sent.
+        $links = array();
+        $pkg_links = array();
+        foreach ( (array) $session_types as $st_key => $st ) {
+            $links[ $st_key ] = TwellerFlow2_Booking_Links::link_for( $st_key );
+            foreach ( (array) ( $st['allowed_packages'] ?? array() ) as $pk_key ) {
+                $pkg_links[ $st_key ][ $pk_key ] = TwellerFlow2_Booking_Links::link_for( $st_key, $pk_key );
+            }
+        }
+
         wp_localize_script( 'tweller-flow-2-booking', 'twellerBooking', array(
             'restUrl' => rest_url( 'tweller-flow-2/v1/' ),
             'packages' => $packages,
             'sessionTypes' => $session_types,
-            'trackerUrl' => get_option( 'tweller_flow_2_tracker_page', '' )
+            'trackerUrl' => get_option( 'tweller_flow_2_tracker_page', '' ),
+            'bookingUrl' => TwellerFlow2_Booking_Links::page_url(),
+            'links' => $links,
+            'packageLinks' => $pkg_links,
+            'preselect' => TwellerFlow2_Booking_Links::requested_key(),
+            'preselectPackage' => TwellerFlow2_Booking_Links::requested_package(),
         ));
     }
 
@@ -43,9 +60,18 @@ class TwellerFlow2_Booking_Shortcode {
         wp_enqueue_style( 'tweller-flow-2-booking' );
         wp_enqueue_script( 'tweller-flow-2-booking' );
 
+        // [tweller_booking session="grads" package="full"] — for a dedicated
+        // landing page (e.g. an ad's own page) that should open pre-chosen.
+        $atts = shortcode_atts( array( 'session' => '', 'package' => '' ), $atts, 'tweller_booking' );
+        $sc_session = TwellerFlow2_Booking_Links::key_for( $atts['session'] );
+        $sc_package = $sc_session ? TwellerFlow2_Booking_Links::package_key_for( $atts['package'] ) : '';
+
         ob_start();
         ?>
-        <div id="tweller-booking-app" class="tweller-booking">
+        <div id="tweller-booking-app" class="tweller-booking"<?php
+            if ( $sc_session ) echo ' data-session="' . esc_attr( $sc_session ) . '"';
+            if ( $sc_package ) echo ' data-package="' . esc_attr( $sc_package ) . '"';
+        ?>>
             <div class="tweller-booking__header">
                 <h2>Book A Session</h2>
                 <p>What date/time are you interested in?</p>
@@ -77,6 +103,7 @@ class TwellerFlow2_Booking_Shortcode {
             <!-- STEP 2: Package Selection -->
             <div class="tweller-booking__step" id="tf2-step-2" style="display:none;">
                 <div class="tf2-back-btn" onclick="tfBooking.prevStep()">&#8592; Back to Sessions</div>
+                <p class="tf2-step-context" id="tf2-step-2-context" style="display:none;"></p>
                 <h3>Select a Package</h3>
                 <div class="tf2-packages-grid" id="tf2-packages-container">
                     <!-- Packages injected via JS -->
@@ -86,6 +113,7 @@ class TwellerFlow2_Booking_Shortcode {
             <!-- STEP 3: Date & Time -->
             <div class="tweller-booking__step" id="tf2-step-3" style="display:none;">
                 <div class="tf2-back-btn" onclick="tfBooking.prevStep()">&#8592; Back to Packages</div>
+                <p class="tf2-step-context" id="tf2-step-3-context" style="display:none;"></p>
                 <h3>Select Date & Time</h3>
                 <div class="tf2-datetime-layout">
                     <div class="tf2-calendar">

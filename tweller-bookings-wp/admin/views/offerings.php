@@ -96,6 +96,9 @@
                             <label>Description (one short line)
                                 <input type="text" name="st[<?php echo esc_attr( $key ); ?>][description]" value="<?php echo esc_attr( $type['description'] ?? '' ); ?>">
                             </label>
+                            <label>Gift code word <span style="font-weight:400;color:#6B7280;">(optional, up to 8 letters/digits)</span>
+                                <input type="text" name="st[<?php echo esc_attr( $key ); ?>][short]" value="<?php echo esc_attr( $type['short'] ?? '' ); ?>" maxlength="8" placeholder="e.g. GRADS">
+                            </label>
                         </div>
                         <div class="tf2-off-allowed">
                             <span class="tf2-off-allowed__label">Packages offered:</span>
@@ -261,6 +264,7 @@
                     '<div class="tf2-off-grid tf2-off-grid--wide">' +
                         '<label>Name<input type="text" name="st[' + id + '][name]" value="" required></label>' +
                         '<label>Description (one short line)<input type="text" name="st[' + id + '][description]" value=""></label>' +
+                        '<label>Gift code word <span style="font-weight:400;color:#6B7280;">(optional, up to 8 letters/digits)</span><input type="text" name="st[' + id + '][short]" value="" maxlength="8" placeholder="e.g. GRADS"></label>' +
                     '</div>' +
                     '<div class="tf2-off-allowed">' +
                         '<span class="tf2-off-allowed__label">Packages offered:</span>' + checks +

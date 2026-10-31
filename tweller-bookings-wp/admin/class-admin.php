@@ -336,6 +336,7 @@ class TwellerFlow2_Admin {
                 $session_types[ $key ] = array(
                     'name'             => $name,
                     'description'      => sanitize_text_field( $row['description'] ?? '' ),
+                    'short'            => strtoupper( substr( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $row['short'] ?? '' ) ), 0, 8 ) ),
                     'allowed_packages' => $allowed,
                 );
             }

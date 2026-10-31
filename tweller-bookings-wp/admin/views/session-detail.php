@@ -306,6 +306,19 @@
                             <span class="tf2-client-info__value"><a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-giftcards&card=' . (int) $tf2_gc_used['card_id'] ) ); ?>"><?php echo esc_html( $tf2_gc_used['code'] ); ?></a> &minus; TTD <?php echo esc_html( number_format( (float) $tf2_gc_used['amount'], 2 ) ); ?></span>
                         </div>
                         <?php endif; ?>
+                        <?php
+                        // Gift cards this client bought for others / was given.
+                        $tf2_gc_client = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::cards_for_email( $session->client_email ) : array();
+                        foreach ( array( 'bought' => 'Gift Cards Bought', 'for' => 'Gift Cards Received' ) as $tf2_gc_k => $tf2_gc_label ) :
+                            if ( empty( $tf2_gc_client[ $tf2_gc_k ] ) ) continue; ?>
+                        <div class="tf2-client-info__item">
+                            <span class="tf2-client-info__label"><?php echo esc_html( $tf2_gc_label ); ?></span>
+                            <span class="tf2-client-info__value"><?php foreach ( $tf2_gc_client[ $tf2_gc_k ] as $tf2_c ) : ?>
+                                <a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-giftcards&card=' . (int) $tf2_c->id ) ); ?>"><?php echo esc_html( $tf2_c->code ); ?></a>
+                                <span style="color:#6B7280;"><?php echo esc_html( TwellerFlow2_Gift_Cards::money( $tf2_c->amount ) . ' · ' . ( $tf2_gc_k === 'bought' ? 'for ' . ( $tf2_c->recipient_name ?: '—' ) : 'from ' . ( $tf2_c->purchaser_name ?: '—' ) ) . ' · ' . TwellerFlow2_Gift_Cards::status_label( $tf2_c->status ) . ( in_array( $tf2_c->status, array( 'active' ), true ) ? ', ' . TwellerFlow2_Gift_Cards::money( $tf2_c->balance ) . ' left' : '' ) ); ?></span><br>
+                            <?php endforeach; ?></span>
+                        </div>
+                        <?php endforeach; ?>
                         <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Package</span>
                             <span class="tf2-client-info__value"><?php

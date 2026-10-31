@@ -219,9 +219,12 @@ class TwellerFlow2_Booking_API {
         $gift_code = '';
         $gift_take = 0.0;
         if ( ! empty( $data['gift_code'] ) && class_exists( 'TwellerFlow2_Gift_Cards' ) ) {
+            // Codes are short enough to guess: wrong ones are counted per IP.
+            if ( TwellerFlow2_Gift_Cards::guess_blocked() ) return TwellerFlow2_Gift_Cards::guess_error();
             $gift = TwellerFlow2_Gift_Cards::get_by_code( $data['gift_code'] );
             $gift_err = TwellerFlow2_Gift_Cards::usable_error( $gift );
             if ( $gift_err ) {
+                TwellerFlow2_Gift_Cards::guess_failed();
                 return new WP_Error( 'gift_card', $gift_err, array( 'status' => 400 ) );
             }
             $gift_code = $gift->code;

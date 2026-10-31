@@ -29,6 +29,62 @@ const tfBooking = {
         this.restoreState();
         this.applyDeepLink();
         this.wireGiftCard();
+        if (new URLSearchParams(location.search).get('buy') === 'gift') this.openGift();
+    },
+
+    // ── Gift cards as a session-list option ────────────
+    // Same app, same look: the "Gift card" tile swaps the session steps for
+    // the gift steps (Gift / For / You / Pay), whose form and history live in
+    // giftcards.js. The browser Back button returns here.
+
+    giftMode: false,
+    giftHeader: null,
+
+    openGift() {
+        if (!window.tweller_gc_app || !document.getElementById('tf2-step-gift')) return;
+        this.enterGift();
+        window.tweller_gc_app.open();
+    },
+
+    enterGift() {
+        if (this.giftMode || !document.getElementById('tf2-step-gift')) return;
+        this.giftMode = true;
+        document.querySelectorAll('.tweller-booking__step').forEach((el) => { el.style.display = 'none'; });
+        document.getElementById('tf2-step-gift').style.display = 'block';
+        const resume = document.getElementById('tf2-resume-notice');
+        if (resume) resume.style.display = 'none';
+
+        const h = document.querySelector('.tweller-booking__header h2');
+        const p = document.querySelector('.tweller-booking__header p');
+        this.giftHeader = { h: h && h.textContent, p: p && p.textContent };
+        if (h) h.textContent = 'Give a Gift';
+        if (p) p.textContent = 'A session or an amount, for someone you love.';
+        this.paintProgress(1);
+    },
+
+    exitGift() {
+        if (!this.giftMode) return;
+        this.giftMode = false;
+        document.getElementById('tf2-step-gift').style.display = 'none';
+        document.getElementById(`tf2-step-${this.step}`).style.display = 'block';
+        const h = document.querySelector('.tweller-booking__header h2');
+        const p = document.querySelector('.tweller-booking__header p');
+        if (this.giftHeader) {
+            if (h) h.textContent = this.giftHeader.h;
+            if (p) p.textContent = this.giftHeader.p;
+        }
+        this.paintProgress(this.step);
+        const top = document.getElementById('tweller-booking-app');
+        if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: 'start' });
+    },
+
+    // Progress dots: everything before `step` done, `step` current.
+    paintProgress(step) {
+        document.querySelectorAll('.tf2-step').forEach((el) => {
+            const n = parseInt(el.dataset.step, 10);
+            el.classList.toggle('completed', n < step);
+            el.classList.toggle('active', n === step);
+        });
     },
 
     // ── Gift card ──────────────────────────────────────
@@ -394,6 +450,16 @@ const tfBooking = {
         container.innerHTML = '';
         const types = window.twellerBooking.sessionTypes;
 
+        // Tiles are plain divs; make them reachable and operable by keyboard.
+        const activatable = (el, fn) => {
+            el.setAttribute('role', 'button');
+            el.tabIndex = 0;
+            el.onclick = fn;
+            el.addEventListener('keydown', (e) => {
+                if (e.target === el && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); fn(); }
+            });
+        };
+
         for (const [key, type] of Object.entries(types)) {
             const el = document.createElement('div');
             el.className = 'tf2-package-card tf2-session-card';
@@ -409,8 +475,22 @@ const tfBooking = {
                     <div class="tf2-pkg-title">${type.name}</div>
                     <div class="tf2-pkg-detail" style="color:var(--tf2-text);">${type.description}</div>
                 `;
-                el.onclick = () => this.selectSessionType(key, type);
+                activatable(el, () => this.selectSessionType(key, type));
             }
+            container.appendChild(el);
+        }
+
+        const tb = window.twellerBooking;
+        if (tb.gift && tb.gift.enabled && window.tweller_gc_app) {
+            const el = document.createElement('div');
+            el.className = 'tf2-package-card tf2-session-card tf2-session-card--gift';
+            el.innerHTML = `
+                <div class="tf2-pkg-title">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8M7.5 8a2.5 2.5 0 1 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 1 1 0 5"/></svg>
+                    <span>Gift Card</span>
+                </div>
+                <div class="tf2-pkg-detail">Give a session or an amount, emailed straight to them.</div>`;
+            activatable(el, () => this.openGift());
             container.appendChild(el);
         }
     },
@@ -708,6 +788,12 @@ const tfBooking = {
         }
     }
 };
+
+// From giftcards.js: the gift flow asks the page to follow it in and out
+// (browser Back/Forward, a reload on the payment step), and reports its step.
+document.addEventListener('tgc:enter', () => tfBooking.enterGift());
+document.addEventListener('tgc:exit', () => tfBooking.exitGift());
+document.addEventListener('tgc:step', (e) => { if (tfBooking.giftMode) tfBooking.paintProgress(e.detail.step); });
 
 document.addEventListener('DOMContentLoaded', () => {
     tfBooking.init();

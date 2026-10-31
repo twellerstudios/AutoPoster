@@ -16,6 +16,18 @@ $owed     = array_sum( array_map( function ( $c ) { return $c->status === 'activ
 $badge = array(
     'pending' => 'pending', 'verifying' => 'pending', 'active' => 'paid', 'used' => 'deposit', 'void' => 'cancelled', 'expired' => 'cancelled',
 );
+$clients  = $GC::client_emails();   // everyone who has booked, by email
+$session_url = function ( $id ) { return admin_url( 'admin.php?page=tweller-flow-2-session&id=' . (int) $id ); };
+// "Grads · Mar 3, 2026" links to a client's bookings, newest first.
+$booking_links = function ( $sessions ) use ( $session_url ) {
+    $out = array();
+    foreach ( (array) $sessions as $s ) {
+        $when = ! empty( $s->session_date ) ? date_i18n( 'M j, Y', strtotime( $s->session_date ) ) : 'no date';
+        $out[] = '<a href="' . esc_url( $session_url( $s->id ) ) . '">' . esc_html( ( TwellerFlow2_Session::session_type_label( $s ) ?: ucfirst( (string) $s->package_type ) ) . ' · ' . $when ) . '</a>';
+    }
+    return implode( '<br>', $out );
+};
+$is_client = function ( $email ) use ( $clients ) { return $email && isset( $clients[ strtolower( trim( $email ) ) ] ); };
 $form_open = function ( $action, $card = null ) {
     echo '<form method="post" style="display:inline;">';
     wp_nonce_field( 'tf2_gift_cards' );
@@ -52,8 +64,8 @@ $form_open = function ( $action, $card = null ) {
         <div class="tf2-client-info" style="margin-top:16px;">
             <div class="tf2-client-info__item"><span class="tf2-client-info__label">Value</span><span class="tf2-client-info__value"><?php echo esc_html( $GC::money( $open->amount ) ); ?></span></div>
             <div class="tf2-client-info__item"><span class="tf2-client-info__label">Balance</span><span class="tf2-client-info__value"><strong><?php echo esc_html( $GC::money( $open->balance ) ); ?></strong></span></div>
-            <div class="tf2-client-info__item"><span class="tf2-client-info__label">Bought by</span><span class="tf2-client-info__value"><?php echo esc_html( $open->purchaser_name ); ?><?php echo $open->purchaser_email ? '<br><span class="tf2-muted">' . esc_html( $open->purchaser_email ) . ( $open->purchaser_phone ? ' · ' . esc_html( $open->purchaser_phone ) : '' ) . '</span>' : ''; ?></span></div>
-            <div class="tf2-client-info__item"><span class="tf2-client-info__label">For</span><span class="tf2-client-info__value"><?php echo esc_html( $open->recipient_name ?: '—' ); ?><?php echo $open->recipient_email ? '<br><span class="tf2-muted">' . esc_html( $open->recipient_email ) . '</span>' : ''; ?></span></div>
+            <div class="tf2-client-info__item"><span class="tf2-client-info__label">Bought by</span><span class="tf2-client-info__value"><?php echo esc_html( $open->purchaser_name ); ?><?php echo $is_client( $open->purchaser_email ) ? ' <span class="tf2-gc-tag">client</span>' : ''; ?><?php echo $open->purchaser_email ? '<br><span class="tf2-muted">' . esc_html( $open->purchaser_email ) . ( $open->purchaser_phone ? ' · ' . esc_html( $open->purchaser_phone ) : '' ) . '</span>' : ''; ?></span></div>
+            <div class="tf2-client-info__item"><span class="tf2-client-info__label">For</span><span class="tf2-client-info__value"><?php echo esc_html( $open->recipient_name ?: '—' ); ?><?php echo $is_client( $open->recipient_email ) ? ' <span class="tf2-gc-tag">client</span>' : ''; ?><?php echo $open->recipient_email ? '<br><span class="tf2-muted">' . esc_html( $open->recipient_email ) . '</span>' : ''; ?></span></div>
             <div class="tf2-client-info__item"><span class="tf2-client-info__label">Delivery</span><span class="tf2-client-info__value"><?php
                 if ( $open->send_to !== 'recipient' ) echo 'Sent to the buyer to hand over';
                 elseif ( $open->delivered_at ) echo 'Emailed ' . esc_html( date_i18n( 'M j, Y', strtotime( $open->delivered_at ) ) );
@@ -75,6 +87,39 @@ $form_open = function ( $action, $card = null ) {
                 <div class="tf2-client-info__item"><span class="tf2-client-info__label">Note</span><span class="tf2-client-info__value"><?php echo esc_html( $open->notes ); ?></span></div>
             <?php endif; ?>
         </div>
+
+        <?php
+        $buyer_sessions = $GC::sessions_for_email( $open->purchaser_email );
+        $rec_sessions   = $GC::sessions_for_email( $open->recipient_email );
+        $paid_bookings  = $GC::bookings_for_card( $open->id );
+        if ( $buyer_sessions || $rec_sessions || $paid_bookings ) : ?>
+        <div class="tf2-gc-people">
+            <?php if ( $paid_bookings ) : ?>
+            <div class="tf2-gc-people__col">
+                <div class="tf2-gc-people__title">Paid for these bookings</div>
+                <?php foreach ( $paid_bookings as $b ) : ?>
+                    <div class="tf2-gc-people__row">
+                        <a href="<?php echo esc_url( $session_url( $b->id ) ); ?>"><?php echo esc_html( $b->client_name ); ?></a>
+                        <span class="tf2-muted"><?php echo esc_html( ( TwellerFlow2_Session::session_type_label( $b ) ?: ucfirst( (string) $b->package_type ) ) . ( $b->session_date ? ' · ' . date_i18n( 'M j, Y', strtotime( $b->session_date ) ) : '' ) ); ?></span>
+                        <span class="tf2-gc-people__amt">&minus; <?php echo esc_html( $GC::money( abs( (float) $b->spent ) ) ); ?></span>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+            <?php if ( $buyer_sessions ) : ?>
+            <div class="tf2-gc-people__col">
+                <div class="tf2-gc-people__title">Buyer is a client &mdash; <?php echo esc_html( $open->purchaser_name ); ?></div>
+                <div class="tf2-gc-people__list"><?php echo $booking_links( $buyer_sessions ); ?></div>
+            </div>
+            <?php endif; ?>
+            <?php if ( $rec_sessions ) : ?>
+            <div class="tf2-gc-people__col">
+                <div class="tf2-gc-people__title">Recipient is a client &mdash; <?php echo esc_html( $open->recipient_name ); ?></div>
+                <div class="tf2-gc-people__list"><?php echo $booking_links( $rec_sessions ); ?></div>
+            </div>
+            <?php endif; ?>
+        </div>
+        <?php endif; ?>
 
         <?php if ( $open->receipt_url ) : ?>
         <div class="tf2-gc-receipt">
@@ -160,7 +205,8 @@ $form_open = function ( $action, $card = null ) {
                 <tr>
                     <td><a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-giftcards&card=' . $c->id ) ); ?>" style="font-family:monospace;"><?php echo esc_html( in_array( $c->status, array( 'pending', 'verifying' ), true ) ? $c->order_ref : $c->code ); ?></a></td>
                     <td><?php echo esc_html( $GC::label( $c ) ); ?></td>
-                    <td><?php echo esc_html( $c->purchaser_name ); ?> → <?php echo esc_html( $c->recipient_name ?: '—' ); ?></td>
+                    <td><?php echo esc_html( $c->purchaser_name ); ?><?php echo $is_client( $c->purchaser_email ) ? ' <span class="tf2-gc-tag" title="Has booked before">client</span>' : ''; ?>
+                        &rarr; <?php echo esc_html( $c->recipient_name ?: '—' ); ?><?php echo $is_client( $c->recipient_email ) ? ' <span class="tf2-gc-tag" title="Has booked before">client</span>' : ''; ?></td>
                     <td><span class="tf2-badge tf2-badge--<?php echo esc_attr( $badge[ $c->status ] ?? 'pending' ); ?>"><?php echo esc_html( $GC::status_label( $c->status ) ); ?></span></td>
                     <td style="text-align:right;"><?php echo esc_html( $GC::money( $c->balance ) ); ?> <span class="tf2-muted">/ <?php echo esc_html( $GC::money( $c->amount ) ); ?></span></td>
                     <td><?php echo esc_html( date_i18n( 'M j, Y', strtotime( $c->created_at ) ) ); ?></td>
@@ -217,6 +263,13 @@ $form_open = function ( $action, $card = null ) {
 .tf2-gc-adjust label { display:flex; flex-direction:column; font-size:12px; color:#6B7280; gap:4px; }
 .tf2-gc-receipt { display:flex; gap:18px; flex-wrap:wrap; justify-content:space-between; margin-top:18px; padding:14px; border:1px solid #FDE68A; background:#FFFBEB; border-radius:10px; }
 .tf2-gc-receipt img { max-width:220px; max-height:300px; border-radius:8px; border:1px solid #E5E7EB; }
+.tf2-gc-tag { display:inline-block; padding:1px 7px; border-radius:999px; background:#FEF3C7; color:#92400E; font-size:11px; font-weight:600; vertical-align:middle; }
+.tf2-gc-people { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; margin-top:18px; }
+.tf2-gc-people__col { padding:12px 14px; border:1px solid #E5E7EB; border-radius:10px; background:#F9FAFB; }
+.tf2-gc-people__title { font-size:12px; font-weight:600; color:#6B7280; text-transform:uppercase; letter-spacing:.04em; margin-bottom:8px; }
+.tf2-gc-people__row { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; padding:4px 0; }
+.tf2-gc-people__amt { margin-left:auto; font-variant-numeric:tabular-nums; font-weight:600; }
+.tf2-gc-people__list { line-height:1.9; }
 .tf2-gc-filters { display:flex; flex-wrap:wrap; gap:6px; }
 .tf2-gc-filters a { padding:5px 11px; border-radius:999px; background:#F3F4F6; color:#374151; text-decoration:none; font-size:12.5px; }
 .tf2-gc-filters a.is-on { background:#111827; color:#fff; }

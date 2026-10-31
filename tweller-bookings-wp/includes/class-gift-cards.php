@@ -5,8 +5,8 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  * Gift cards — sold on the site, redeemed against bookings.
  *
  * A buyer picks a session (a package) or an amount, says who it's for, and
- * pays by card (WiPay) or bank transfer. Once payment is in, the card gets a
- * code (TW-ABCD-EFGH-JKLM) and goes out:
+ * pays by card (WiPay) or bank transfer. Once payment is in, the card goes out
+ * with its code (MINI-JD427: the session, the recipient's initials, 3 digits):
  *
  *   - buyer:     receipt + the card (view / print link)
  *   - recipient: a gift email on the chosen day (or straight away), with a
@@ -29,7 +29,8 @@ class TwellerFlow2_Gift_Cards {
     const OPT_SESSION  = 'tf2_giftcard_';           // + session id => {code, amount, card_id}
     const SHORTCODE    = 'tweller_gift_cards';
     const CRON         = 'tweller_giftcards_deliver';
-    const ALPHABET     = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
+    const ALPHABET     = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I (order refs)
+    const FAIL_LIMIT   = 10;                        // wrong codes per IP per 10 minutes
 
     public static function init() {
         self::maybe_create_tables();
@@ -133,12 +134,9 @@ class TwellerFlow2_Gift_Cards {
 
     // ── Lookup ────────────────────────────────────────
 
-    /** "tw abcd-efgh jklm" → "TW-ABCD-EFGH-JKLM" (or '' if not a code). */
+    /** "mini jd-427" → "MINIJD427": what a typed code is compared as. */
     public static function normalize_code( $in ) {
-        $raw = strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $in ) );
-        if ( strpos( $raw, 'TW' ) === 0 && strlen( $raw ) === 14 ) $raw = substr( $raw, 2 );
-        if ( strlen( $raw ) !== 12 ) return '';
-        return 'TW-' . substr( $raw, 0, 4 ) . '-' . substr( $raw, 4, 4 ) . '-' . substr( $raw, 8, 4 );
+        return strtoupper( preg_replace( '/[^A-Za-z0-9]/', '', (string) $in ) );
     }
 
     public static function get( $id ) {
@@ -146,11 +144,17 @@ class TwellerFlow2_Gift_Cards {
         return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE id = %d', (int) $id ) );
     }
 
+    /**
+     * Forgiving lookup: case, dashes and spaces don't matter, and the old
+     * TW-XXXX-XXXX-XXXX codes still match (dashes are stripped on both sides).
+     */
     public static function get_by_code( $code ) {
         global $wpdb;
-        $code = self::normalize_code( $code );
-        if ( $code === '' ) return null;
-        return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::table() . ' WHERE code = %s', $code ) );
+        $key = self::normalize_code( $code );
+        if ( strlen( $key ) < 4 || strlen( $key ) > 24 ) return null;
+        return $wpdb->get_row( $wpdb->prepare(
+            'SELECT * FROM ' . self::table() . " WHERE REPLACE(UPPER(code),'-','') = %s LIMIT 1", $key
+        ) );
     }
 
     public static function get_by_ref( $ref ) {
@@ -177,11 +181,57 @@ class TwellerFlow2_Gift_Cards {
         return $out;
     }
 
-    private static function new_code() {
-        do {
-            $c = self::normalize_code( self::random( 12 ) );
-        } while ( self::get_by_code( $c ) );
-        return $c;
+    /** First word of a name as a code word: "Grads" → GRADS, "1 Hour Event" → 1HOUR. */
+    private static function word_from_name( $name ) {
+        $words = preg_split( '/[^A-Za-z0-9]+/', (string) $name, -1, PREG_SPLIT_NO_EMPTY );
+        if ( ! $words ) return '';
+        $w = $words[0];
+        if ( ctype_digit( $w ) && isset( $words[1] ) ) $w .= $words[1];
+        return strtoupper( substr( $w, 0, 8 ) );
+    }
+
+    /** The session type's code word: its own short name, else the first word of its name. */
+    public static function type_word( $session_type ) {
+        $types = get_option( 'tweller_flow_2_session_types', array() );
+        if ( ! $session_type || ! isset( $types[ $session_type ] ) ) return '';
+        $t = $types[ $session_type ];
+        $short = strtoupper( substr( preg_replace( '/[^A-Za-z0-9]/', '', (string) ( $t['short'] ?? '' ) ), 0, 8 ) );
+        return $short !== '' ? $short : self::word_from_name( $t['name'] ?? $session_type );
+    }
+
+    /** Package's code word: "Mini Session" → MINI. */
+    public static function package_word( $package_type ) {
+        $p = get_option( 'tweller_flow_2_packages', array() );
+        return $package_type && isset( $p[ $package_type ] ) ? self::word_from_name( $p[ $package_type ]['name'] ?? $package_type ) : '';
+    }
+
+    /** WORD: the chosen session type, else the package, else GIFT. */
+    public static function code_word( $session_type, $package_type ) {
+        return self::type_word( $session_type ) ?: ( self::package_word( $package_type ) ?: 'GIFT' );
+    }
+
+    /** "Alex Gomez" → "AG", "Alex" → "A". */
+    public static function initials( $name ) {
+        $words = preg_split( '/\s+/', trim( remove_accents( (string) $name ) ), -1, PREG_SPLIT_NO_EMPTY );
+        $out = '';
+        foreach ( array( reset( $words ), count( $words ) > 1 ? end( $words ) : '' ) as $w ) {
+            if ( $w && preg_match( '/[A-Za-z]/', (string) $w, $m ) ) $out .= strtoupper( $m[0] );
+        }
+        return $out;
+    }
+
+    /**
+     * MINI-JD427 — WORD, the recipient's initials (else the buyer's, else TW)
+     * and 3 digits. Retries until unused, then widens to 4 digits.
+     */
+    private static function new_code( $session_type = '', $package_type = '', $recipient = '', $buyer = '', $skip_id = 0 ) {
+        $prefix = self::code_word( $session_type, $package_type ) . '-' . ( self::initials( $recipient ) ?: ( self::initials( $buyer ) ?: 'TW' ) );
+        for ( $i = 0; $i < 60; $i++ ) {
+            $c = $prefix . ( $i < 12 ? random_int( 100, 999 ) : random_int( 1000, 9999 ) );
+            $hit = self::get_by_code( $c );
+            if ( ! $hit || (int) $hit->id === (int) $skip_id ) return $c;
+        }
+        return $prefix . random_int( 100000, 999999 );
     }
 
     private static function new_ref() {
@@ -271,35 +321,23 @@ class TwellerFlow2_Gift_Cards {
         wp_register_script( 'tweller-gift-cards', TWELLER_FLOW_2_PLUGIN_URL . 'public/js/giftcards.js', array(), TWELLER_FLOW_2_VERSION, true );
     }
 
-    public static function render_shortcode() {
+    /** Everything the form's script needs. */
+    private static function form_config( $embed ) {
         $s = self::settings();
-        wp_enqueue_style( 'tweller-gift-cards' );
-        wp_enqueue_script( 'tweller-gift-cards' );
-
-        // A buyer's own order page: ?gc=REF&t=TOKEN
-        $ref   = isset( $_GET['gc'] ) ? sanitize_text_field( wp_unslash( $_GET['gc'] ) ) : '';
-        $token = isset( $_GET['t'] ) ? sanitize_text_field( wp_unslash( $_GET['t'] ) ) : '';
-        if ( $ref !== '' ) {
-            $card = self::get_by_ref( $ref );
-            if ( ! $card || ! hash_equals( (string) $card->token, $token ) ) {
-                return '<div class="tgc"><div class="tgc-panel"><h2>Gift card not found</h2><p>Please check the link in your email.</p></div></div>';
-            }
-            return self::render_order( $card );
-        }
-
-        if ( empty( $s['enabled'] ) ) {
-            return '<div class="tgc"><div class="tgc-panel"><h2>Gift cards</h2><p>Gift cards are not available right now — please contact us.</p></div></div>';
-        }
-
         $packages = array();
+        $words = array( 'types' => array(), 'packages' => array() );
         if ( ! empty( $s['packages'] ) ) {
             $all_types = get_option( 'tweller_flow_2_session_types', array() );
             foreach ( (array) get_option( 'tweller_flow_2_packages', array() ) as $key => $pkg ) {
                 if ( (float) ( $pkg['price'] ?? 0 ) <= 0 ) continue;
                 $types = array();
                 foreach ( (array) $all_types as $tk => $t ) {
-                    if ( in_array( $key, (array) ( $t['allowed_packages'] ?? array() ), true ) ) $types[ $tk ] = $t['name'] ?? $tk;
+                    if ( in_array( $key, (array) ( $t['allowed_packages'] ?? array() ), true ) ) {
+                        $types[ $tk ] = $t['name'] ?? $tk;
+                        $words['types'][ $tk ] = self::type_word( $tk );
+                    }
                 }
+                $words['packages'][ $key ] = self::package_word( $key );
                 $packages[] = array(
                     'key'      => $key,
                     'name'     => $pkg['name'] ?? $key,
@@ -309,72 +347,164 @@ class TwellerFlow2_Gift_Cards {
                 );
             }
         }
-
-        $config = array(
+        return array(
             'rest'     => rest_url( 'tweller-flow-2/v1/giftcards/' ),
+            'embed'    => (bool) $embed,
             'presets'  => array_values( $s['presets'] ),
             'min'      => (float) $s['min'],
             'max'      => (float) $s['max'],
             'packages' => $packages,
+            'words'    => $words,
             'card'     => class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled(),
         );
+    }
 
+    /**
+     * [tweller_gift_cards]. With ?gc=REF&t=TOKEN it shows that buyer's order
+     * (the form stays available behind it while the order is unpaid).
+     */
+    public static function render_shortcode() {
+        $s = self::settings();
+        wp_enqueue_style( 'tweller-gift-cards' );
+        wp_enqueue_script( 'tweller-gift-cards' );
+
+        $ref   = isset( $_GET['gc'] ) ? sanitize_text_field( wp_unslash( $_GET['gc'] ) ) : '';
+        $token = isset( $_GET['t'] ) ? sanitize_text_field( wp_unslash( $_GET['t'] ) ) : '';
+        $card  = null;
+        if ( $ref !== '' ) {
+            $card = self::get_by_ref( $ref );
+            if ( ! $card || ! hash_equals( (string) $card->token, $token ) ) {
+                return '<div class="tgc"><div class="tgc-panel"><h2>Gift card not found</h2><p>Please check the link in your email.</p></div></div>';
+            }
+            if ( $card->status !== 'pending' ) return self::render_order( $card );
+        }
+
+        if ( empty( $s['enabled'] ) ) {
+            return '<div class="tgc"><div class="tgc-panel"><h2>Gift cards</h2><p>Gift cards are not available right now — please contact us.</p></div></div>';
+        }
+        return self::render_app( false, $card );
+    }
+
+    /** Whether the sales form is on at all (the Book Us tile follows this). */
+    public static function selling() {
+        $s = self::settings();
+        return ! empty( $s['enabled'] );
+    }
+
+    /**
+     * The purchase flow: form (Gift → For → You), then the payment step in
+     * place. $embed puts it inside the booking page, which supplies the
+     * heading and the progress dots. $card is an unpaid order being revisited.
+     */
+    public static function render_app( $embed, $card = null ) {
+        $config = self::form_config( $embed );
+        if ( $card ) {
+            $config['order'] = array( 'ref' => $card->order_ref, 'token' => $card->token, 'status' => $card->status, 'fields' => self::order_fields( $card ) );
+        }
+        $s      = self::settings();
         $expiry = (int) $s['expiry_months'];
+        $has_pk = ! empty( $config['packages'] );
+        $wipay  = $config['card'];
+        $steps  = array( 1 => 'Gift', 2 => 'For', 3 => 'You', 4 => 'Pay' );
+
         ob_start();
         echo self::config_script( $config );
         ?>
-        <div class="tgc" id="tgc-app">
+        <div class="tgc<?php echo $embed ? ' tgc--embed' : ''; ?>" id="tgc-app">
+            <?php if ( ! $embed ) : ?>
             <header class="tgc-hero">
-                <p class="tgc-kicker">Tweller Studios</p>
                 <h1>Give the gift of a photo session</h1>
                 <p>Pick a session or an amount. We'll send a beautiful gift card by email — straight to them on the day you choose, or to you to hand over in person.</p>
             </header>
+            <ol class="tgc-progress" id="tgc-progress" aria-label="Gift card steps">
+                <?php foreach ( $steps as $n => $label ) : ?>
+                    <li data-p="<?php echo (int) $n; ?>"><span class="tgc-progress__n"><?php echo (int) $n; ?></span><span class="tgc-progress__l"><?php echo esc_html( $label ); ?></span></li>
+                <?php endforeach; ?>
+            </ol>
+            <?php endif; ?>
 
-            <form class="tgc-form" id="tgc-form" novalidate>
-                <section class="tgc-panel">
-                    <h2><span class="tgc-num">1</span> Choose the gift</h2>
-                    <div class="tgc-tabs" role="tablist">
-                        <?php if ( $packages ) : ?><button type="button" class="tgc-tab is-on" data-kind="package" role="tab" aria-selected="true">A session</button><?php endif; ?>
-                        <button type="button" class="tgc-tab<?php echo $packages ? '' : ' is-on'; ?>" data-kind="amount" role="tab" aria-selected="<?php echo $packages ? 'false' : 'true'; ?>">An amount</button>
-                    </div>
-                    <div class="tgc-kind" data-kind="package"<?php echo $packages ? '' : ' hidden'; ?>>
-                        <div class="tgc-pkgs" id="tgc-pkgs"></div>
-                        <label class="tgc-field" id="tgc-type-wrap" hidden>For which kind of shoot? <span class="tgc-opt">(optional — they can choose later)</span>
-                            <select id="tgc-type"><option value="">Let them choose</option></select>
+            <div class="tgc-stage" id="tgc-stage" aria-live="polite"<?php echo $card ? '' : ' hidden'; ?>>
+                <?php if ( $card ) { echo self::payment_alert(); echo self::order_markup( $card ); } ?>
+            </div>
+
+            <form class="tgc-form" id="tgc-form" novalidate<?php echo $card ? ' hidden' : ''; ?>>
+                <div class="tgc-steps">
+                    <section class="tgc-panel" data-gstep="1" aria-labelledby="tgc-h1">
+                        <?php if ( $embed ) : ?><button type="button" class="tgc-link tgc-link--back" data-tgc-exit>&larr; Back to Sessions</button><?php endif; ?>
+                        <h2 id="tgc-h1">Choose the gift</h2>
+                        <?php if ( $has_pk ) : ?>
+                        <div class="tgc-tabs" role="tablist">
+                            <button type="button" class="tgc-tab is-on" data-kind="package" role="tab" aria-selected="true">A session</button>
+                            <button type="button" class="tgc-tab" data-kind="amount" role="tab" aria-selected="false">An amount</button>
+                        </div>
+                        <?php endif; ?>
+                        <div class="tgc-kind" data-kind="package"<?php echo $has_pk ? '' : ' hidden'; ?>>
+                            <div class="tgc-pkgs" id="tgc-pkgs"></div>
+                            <label class="tgc-field" id="tgc-type-wrap" hidden>For which kind of shoot? <span class="tgc-opt">(optional — they can choose later)</span>
+                                <select id="tgc-type"><option value="">Let them choose</option></select>
+                            </label>
+                        </div>
+                        <div class="tgc-kind" data-kind="amount"<?php echo $has_pk ? ' hidden' : ''; ?>>
+                            <div class="tgc-chips" id="tgc-chips"></div>
+                            <label class="tgc-field">Or another amount (TT$<?php echo esc_html( number_format( $s['min'] ) ); ?>–<?php echo esc_html( number_format( $s['max'] ) ); ?>)
+                                <input type="number" id="tgc-custom" min="<?php echo esc_attr( $s['min'] ); ?>" max="<?php echo esc_attr( $s['max'] ); ?>" step="1" inputmode="numeric" placeholder="e.g. 650">
+                            </label>
+                        </div>
+                        <p class="tgc-error" id="tgc-error-1" role="alert" hidden></p>
+                        <div class="tgc-nav"><button type="button" class="tgc-btn" data-tgc-next>Continue</button></div>
+                    </section>
+
+                    <section class="tgc-panel" data-gstep="2" aria-labelledby="tgc-h2" hidden>
+                        <h2 id="tgc-h2">Who's it for?</h2>
+                        <div class="tgc-row">
+                            <label class="tgc-field">Their name<input type="text" id="tgc-rname" maxlength="120" required></label>
+                            <label class="tgc-field">Their email <span class="tgc-opt">(to email it to them)</span><input type="email" id="tgc-remail" maxlength="190"></label>
+                        </div>
+                        <label class="tgc-field">A message for them <span class="tgc-opt">(optional)</span>
+                            <textarea id="tgc-message" rows="3" maxlength="500" placeholder="Happy graduation! So proud of you…"></textarea>
                         </label>
-                    </div>
-                    <div class="tgc-kind" data-kind="amount"<?php echo $packages ? ' hidden' : ''; ?>>
-                        <div class="tgc-chips" id="tgc-chips"></div>
-                        <label class="tgc-field">Or another amount (TT$<?php echo esc_html( number_format( $s['min'] ) ); ?>–<?php echo esc_html( number_format( $s['max'] ) ); ?>)
-                            <input type="number" id="tgc-custom" min="<?php echo esc_attr( $s['min'] ); ?>" max="<?php echo esc_attr( $s['max'] ); ?>" step="1" inputmode="numeric" placeholder="e.g. 650">
-                        </label>
-                    </div>
-                </section>
+                        <fieldset class="tgc-send">
+                            <legend>How should it get to them?</legend>
+                            <label class="tgc-choice"><input type="radio" name="tgc-sendto" value="recipient" checked><span>Email it to them</span></label>
+                            <div class="tgc-when" id="tgc-when">
+                                <div class="tgc-seg" role="radiogroup" aria-label="When to send it">
+                                    <label class="tgc-seg__opt"><input type="radio" name="tgc-when" value="now" checked><span>Right away</span></label>
+                                    <label class="tgc-seg__opt"><input type="radio" name="tgc-when" value="date"><span>On a date</span></label>
+                                </div>
+                                <div class="tgc-date" id="tgc-date-wrap" hidden>
+                                    <input type="date" id="tgc-date" min="<?php echo esc_attr( gmdate( 'Y-m-d', current_time( 'timestamp' ) + DAY_IN_SECONDS ) ); ?>" aria-label="Delivery date">
+                                    <button type="button" class="tgc-clear" id="tgc-date-clear">Clear</button>
+                                </div>
+                            </div>
+                            <label class="tgc-choice"><input type="radio" name="tgc-sendto" value="me"><span>Send it to me — I'll give it in person</span></label>
+                        </fieldset>
+                        <p class="tgc-error" id="tgc-error-2" role="alert" hidden></p>
+                        <div class="tgc-nav"><button type="button" class="tgc-btn tgc-btn--ghost" data-tgc-prev>Back</button><button type="button" class="tgc-btn" data-tgc-next>Continue</button></div>
+                    </section>
 
-                <section class="tgc-panel">
-                    <h2><span class="tgc-num">2</span> Who's it for?</h2>
-                    <div class="tgc-row">
-                        <label class="tgc-field">Their name<input type="text" id="tgc-rname" maxlength="120" required></label>
-                        <label class="tgc-field">Their email <span class="tgc-opt">(to email it to them)</span><input type="email" id="tgc-remail" maxlength="190"></label>
-                    </div>
-                    <label class="tgc-field">A message for them <span class="tgc-opt">(optional)</span>
-                        <textarea id="tgc-message" rows="3" maxlength="500" placeholder="Happy graduation! So proud of you…"></textarea>
-                    </label>
-                    <fieldset class="tgc-send">
-                        <legend>How should it get to them?</legend>
-                        <label class="tgc-radio"><input type="radio" name="tgc-sendto" value="recipient" checked> Email it to them <input type="date" id="tgc-date" min="<?php echo esc_attr( current_time( 'Y-m-d' ) ); ?>" aria-label="Delivery date"> <span class="tgc-opt">(leave the date for right away)</span></label>
-                        <label class="tgc-radio"><input type="radio" name="tgc-sendto" value="me"> Send it to me — I'll give it in person</label>
-                    </fieldset>
-                </section>
-
-                <section class="tgc-panel">
-                    <h2><span class="tgc-num">3</span> Your details</h2>
-                    <div class="tgc-row">
-                        <label class="tgc-field">Your name<input type="text" id="tgc-pname" maxlength="120" required autocomplete="name"></label>
-                        <label class="tgc-field">Your email<input type="email" id="tgc-pemail" maxlength="190" required autocomplete="email"></label>
-                    </div>
-                    <label class="tgc-field">Your phone<input type="tel" id="tgc-pphone" maxlength="40" autocomplete="tel"></label>
-                </section>
+                    <section class="tgc-panel" data-gstep="3" aria-labelledby="tgc-h3" hidden>
+                        <h2 id="tgc-h3">Your details</h2>
+                        <div class="tgc-row">
+                            <label class="tgc-field">Your name<input type="text" id="tgc-pname" maxlength="120" required autocomplete="name"></label>
+                            <label class="tgc-field">Your email<input type="email" id="tgc-pemail" maxlength="190" required autocomplete="email"></label>
+                        </div>
+                        <label class="tgc-field">Your phone<input type="tel" id="tgc-pphone" maxlength="40" autocomplete="tel"></label>
+                        <?php if ( $wipay ) : ?>
+                        <fieldset class="tgc-send tgc-paywith">
+                            <legend>How would you like to pay?</legend>
+                            <label class="tgc-choice"><input type="radio" name="tgc-pay" value="card" checked><span>Card (Visa / Mastercard)</span></label>
+                            <label class="tgc-choice"><input type="radio" name="tgc-pay" value="bank"><span>Bank transfer</span></label>
+                        </fieldset>
+                        <?php else : ?>
+                            <input type="hidden" name="tgc-pay" value="bank">
+                            <p class="tgc-note">You'll pay by bank transfer — details on the next screen.</p>
+                        <?php endif; ?>
+                        <div class="tgc-sum"><span id="tgc-sum-what">&mdash;</span><strong id="tgc-sum-total">&mdash;</strong></div>
+                        <p class="tgc-error" id="tgc-error-3" role="alert" hidden></p>
+                        <div class="tgc-nav"><button type="button" class="tgc-btn tgc-btn--ghost" data-tgc-prev>Back</button><button type="submit" class="tgc-btn" id="tgc-buy">Buy gift card</button></div>
+                        <p class="tgc-fine">Redeemable for any session<?php echo $expiry ? ' within ' . (int) $expiry . ' months' : ''; ?>. Any balance left over stays on the card.</p>
+                    </section>
+                </div>
 
                 <aside class="tgc-preview" aria-label="Gift card preview">
                     <div class="tgc-card">
@@ -382,21 +512,9 @@ class TwellerFlow2_Gift_Cards {
                         <div class="tgc-card__what" id="tgc-pv-what">Choose a gift</div>
                         <div class="tgc-card__to" id="tgc-pv-to"></div>
                         <div class="tgc-card__msg" id="tgc-pv-msg"></div>
-                        <div class="tgc-card__code">TW-••••-••••-••••</div>
+                        <div class="tgc-card__code" id="tgc-pv-code">GIFT-TW&bull;&bull;&bull;</div>
                     </div>
-                    <div class="tgc-pay">
-                        <div class="tgc-total"><span>Total</span><strong id="tgc-total">—</strong></div>
-                        <?php if ( class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled() ) : ?>
-                            <label class="tgc-radio"><input type="radio" name="tgc-pay" value="card" checked> Pay by card (Visa / Mastercard)</label>
-                            <label class="tgc-radio"><input type="radio" name="tgc-pay" value="bank"> Bank transfer</label>
-                        <?php else : ?>
-                            <input type="hidden" name="tgc-pay" value="bank">
-                            <p class="tgc-note">Pay by bank transfer — details on the next screen.</p>
-                        <?php endif; ?>
-                        <button type="submit" class="tgc-btn" id="tgc-buy">Buy gift card</button>
-                        <p class="tgc-error" id="tgc-error" hidden></p>
-                        <p class="tgc-fine">Redeemable for any session<?php echo $expiry ? ' within ' . (int) $expiry . ' months' : ''; ?>. Any balance left over stays on the card.</p>
-                    </div>
+                    <div class="tgc-total"><span>Total</span><strong id="tgc-total" class="is-empty">&mdash;</strong></div>
                 </aside>
             </form>
         </div>
@@ -413,29 +531,37 @@ class TwellerFlow2_Gift_Cards {
         return '<script>window.tweller_gc = ' . wp_json_encode( $config ) . ';</script>';
     }
 
-    /** The buyer's order page: pay / upload receipt, or show the finished card. */
+    private static function payment_alert() {
+        $pmsg = isset( $_GET['payment'] ) ? sanitize_text_field( wp_unslash( $_GET['payment'] ) ) : '';
+        if ( $pmsg !== 'failed' && $pmsg !== 'error' ) return '';
+        $why = isset( $_GET['pmsg'] ) ? rtrim( trim( (string) wp_unslash( $_GET['pmsg'] ) ), '.' ) : '';
+        return '<div class="tgc-alert tgc-alert--bad" role="alert">The card payment didn\'t go through'
+            . ( $why !== '' ? ': ' . esc_html( $why ) : '' )
+            . '. You can try again, or pay by bank transfer below.</div>';
+    }
+
+    /** A paid, receipt-pending or finished order on its own page (no form). */
     private static function render_order( $card ) {
-        $banking = (string) get_option( 'tweller_flow_2_banking', '' );
-        if ( $card->status === 'pending' ) {
+        ob_start();
+        echo self::config_script( array( 'rest' => rest_url( 'tweller-flow-2/v1/giftcards/' ), 'embed' => false, 'order' => array( 'ref' => $card->order_ref, 'token' => $card->token, 'status' => $card->status ) ) );
+        echo '<div class="tgc tgc--order" id="tgc-app"><div class="tgc-stage" id="tgc-stage">' . self::payment_alert() . self::order_markup( $card ) . '</div></div>';
+        if ( $card->status === 'pending' || $card->status === 'verifying' ) {
             // Same free in-browser receipt reader the booking tracker uses.
             wp_enqueue_script( 'tesseract-js', 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js', array(), null, true );
         }
-        $pmsg = isset( $_GET['payment'] ) ? sanitize_text_field( wp_unslash( $_GET['payment'] ) ) : '';
-        ob_start();
-        echo self::config_script( array(
-            'rest'  => rest_url( 'tweller-flow-2/v1/giftcards/' ),
-            'ref'   => $card->order_ref,
-            'token' => $card->token,
-        ) );
-        ?>
-        <div class="tgc tgc--order">
-            <?php if ( $pmsg === 'failed' || $pmsg === 'error' ) : ?>
-                <div class="tgc-alert tgc-alert--bad">The card payment didn't go through<?php echo isset( $_GET['pmsg'] ) ? ': ' . esc_html( wp_unslash( $_GET['pmsg'] ) ) : ''; ?>. You can try again or pay by bank transfer below.</div>
-            <?php endif; ?>
+        return ob_get_clean();
+    }
 
+    /** The buyer's order: pay / upload a receipt, or show the finished card. */
+    public static function order_markup( $card ) {
+        $banking = (string) get_option( 'tweller_flow_2_banking', '' );
+        $wipay   = class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled();
+        ob_start();
+        ?>
+        <div class="tgc-order" data-ref="<?php echo esc_attr( $card->order_ref ); ?>" data-token="<?php echo esc_attr( $card->token ); ?>" data-status="<?php echo esc_attr( $card->status ); ?>" data-expected="<?php echo esc_attr( (float) $card->amount ); ?>">
             <?php if ( in_array( $card->status, array( 'active', 'used' ), true ) ) : ?>
                 <div class="tgc-panel tgc-center">
-                    <p class="tgc-kicker">Your gift card</p>
+                    <h2>Your gift card</h2>
                     <?php echo self::card_html( $card ); ?>
                     <p class="tgc-balance">Balance: <strong><?php echo esc_html( self::money( $card->balance ) ); ?></strong><?php echo $card->expires_at ? ' · valid until ' . esc_html( date_i18n( 'F j, Y', strtotime( $card->expires_at ) ) ) : ''; ?></p>
                     <?php if ( $card->send_to === 'recipient' && $card->recipient_email ) : ?>
@@ -454,13 +580,16 @@ class TwellerFlow2_Gift_Cards {
                 <div class="tgc-panel"><h2>This gift card is no longer valid</h2><p>Please contact us if you think this is a mistake.</p></div>
             <?php else : ?>
                 <div class="tgc-panel">
-                    <p class="tgc-kicker">Order <?php echo esc_html( $card->order_ref ); ?></p>
-                    <h2><?php echo esc_html( self::label( $card ) ); ?> — <?php echo esc_html( self::money( $card->amount ) ); ?></h2>
+                    <?php if ( $card->status === 'pending' ) : ?>
+                        <a class="tgc-link tgc-link--back" href="<?php echo esc_url( self::page_url() ); ?>" data-tgc-edit>&larr; Change gift</a>
+                    <?php endif; ?>
+                    <h2><?php echo esc_html( self::label( $card ) . ( $card->kind === 'package' ? ' · ' . self::money( $card->amount ) : '' ) ); ?></h2>
+                    <p class="tgc-note tgc-note--tight">For <?php echo esc_html( $card->recipient_name ?: 'your recipient' ); ?> · order <?php echo esc_html( $card->order_ref ); ?></p>
                     <?php if ( $card->status === 'verifying' ) : ?>
                         <div class="tgc-alert tgc-alert--ok">Thanks — we've got your receipt. We'll check it and email the gift card as soon as the transfer is confirmed.</div>
                     <?php else : ?>
                         <p>Your gift card is reserved. As soon as payment is in, we'll email it out.</p>
-                        <?php if ( class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled() ) : ?>
+                        <?php if ( $wipay ) : ?>
                             <p><a class="tgc-btn" href="<?php echo esc_url( TwellerFlow2_WiPay::checkout_url( 'giftcard', $card->order_ref ) ); ?>">Pay <?php echo esc_html( self::money( $card->amount ) ); ?> by card</a></p>
                             <p class="tgc-or"><span>or pay by bank transfer</span></p>
                         <?php endif; ?>
@@ -517,15 +646,15 @@ class TwellerFlow2_Gift_Cards {
 
     public static function register_routes() {
         $ns = 'tweller-flow-2/v1';
-        register_rest_route( $ns, '/giftcards/order', array(
-            'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_order' ), 'permission_callback' => '__return_true',
-        ) );
-        register_rest_route( $ns, '/giftcards/receipt', array(
-            'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_receipt' ), 'permission_callback' => '__return_true',
-        ) );
-        register_rest_route( $ns, '/giftcards/check', array(
-            'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_check' ), 'permission_callback' => '__return_true',
-        ) );
+        foreach ( array(
+            array( '/giftcards/order',   'POST', 'rest_order' ),
+            array( '/giftcards/update',  'POST', 'rest_update' ),
+            array( '/giftcards/view',    'GET',  'rest_view' ),
+            array( '/giftcards/receipt', 'POST', 'rest_receipt' ),
+            array( '/giftcards/check',   'GET',  'rest_check' ),
+        ) as $r ) {
+            register_rest_route( $ns, $r[0], array( 'methods' => $r[1], 'callback' => array( __CLASS__, $r[2] ), 'permission_callback' => '__return_true' ) );
+        }
     }
 
     /** Light brake on public endpoints: N calls per IP per 10 minutes. */
@@ -538,12 +667,31 @@ class TwellerFlow2_Gift_Cards {
         return true;
     }
 
-    public static function rest_order( $request ) {
-        $s = self::settings();
-        if ( empty( $s['enabled'] ) ) return new WP_Error( 'disabled', 'Gift cards are not available right now.', array( 'status' => 400 ) );
-        if ( ! self::rate_ok( 'order', 10 ) ) return new WP_Error( 'slow_down', 'Too many attempts — please try again in a few minutes.', array( 'status' => 429 ) );
+    // Codes are short enough to guess, so wrong ones are counted per IP — on
+    // the check box and on /book alike — and lookups stop after FAIL_LIMIT.
 
-        $d = $request->get_json_params();
+    private static function fail_key() {
+        return 'tf2_gc_fail_' . md5( $_SERVER['REMOTE_ADDR'] ?? '' );
+    }
+
+    public static function guess_blocked() {
+        return (int) get_transient( self::fail_key() ) >= self::FAIL_LIMIT;
+    }
+
+    public static function guess_failed() {
+        set_transient( self::fail_key(), (int) get_transient( self::fail_key() ) + 1, 10 * MINUTE_IN_SECONDS );
+    }
+
+    public static function guess_error() {
+        return new WP_Error( 'slow_down', 'Too many wrong codes — please wait a few minutes and try again.', array( 'status' => 429 ) );
+    }
+
+    /**
+     * Validate an order submission (create and update share it).
+     * Returns the card fields, or a WP_Error for the buyer to read.
+     */
+    private static function parse_order( $d ) {
+        $s = self::settings();
         $kind = ( ( $d['kind'] ?? '' ) === 'package' && ! empty( $s['packages'] ) ) ? 'package' : 'amount';
         $package_type = '';
         $session_type = '';
@@ -578,17 +726,11 @@ class TwellerFlow2_Gift_Cards {
             $deliver_on = $d['deliver_on'] > current_time( 'Y-m-d' ) ? $d['deliver_on'] : null;
         }
 
-        global $wpdb;
-        $row = array(
-            'code'            => self::new_code(),
-            'token'           => wp_generate_password( 32, false ),
-            'order_ref'       => self::new_ref(),
-            'status'          => 'pending',
+        return array(
             'kind'            => $kind,
             'package_type'    => $package_type,
             'session_type'    => $session_type,
             'amount'          => $amount,
-            'balance'         => 0,
             'purchaser_name'  => $pname,
             'purchaser_email' => $pemail,
             'purchaser_phone' => sanitize_text_field( $d['purchaser_phone'] ?? '' ),
@@ -598,33 +740,131 @@ class TwellerFlow2_Gift_Cards {
             'send_to'         => $send,
             'deliver_on'      => $deliver_on,
             'payment_method'  => ( $d['pay'] ?? '' ) === 'card' ? 'card' : 'bank',
-            'created_at'      => current_time( 'mysql' ),
         );
+    }
+
+    /** What a pending order's form looked like — to refill it. */
+    private static function order_fields( $card ) {
+        return array(
+            'kind'            => $card->kind,
+            'package'         => $card->package_type,
+            'session_type'    => $card->session_type,
+            'amount'          => (float) $card->amount,
+            'recipient_name'  => $card->recipient_name,
+            'recipient_email' => $card->recipient_email,
+            'message'         => $card->message,
+            'send_to'         => $card->send_to,
+            'deliver_on'      => $card->deliver_on ?: '',
+            'purchaser_name'  => $card->purchaser_name,
+            'purchaser_email' => $card->purchaser_email,
+            'purchaser_phone' => $card->purchaser_phone,
+            'pay'             => $card->payment_method === 'card' ? 'card' : 'bank',
+        );
+    }
+
+    /** The reply to order/update/view: the payment step, ready to show in place. */
+    private static function order_reply( $card, $extra = array() ) {
+        $pay_url = '';
+        if ( $card->status === 'pending' && $card->payment_method === 'card' && class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled() ) {
+            $pay_url = TwellerFlow2_WiPay::checkout_url( 'giftcard', $card->order_ref );
+        }
+        return rest_ensure_response( array_merge( array(
+            'ok'        => true,
+            'order_ref' => $card->order_ref,
+            'token'     => $card->token,
+            'status'    => $card->status,
+            'view_url'  => self::view_url( $card ),
+            'pay_url'   => $pay_url,
+            'html'      => self::order_markup( $card ),
+            'fields'    => $card->status === 'pending' ? self::order_fields( $card ) : null,
+        ), $extra ) );
+    }
+
+    /** The order for ref + token, or a WP_Error. */
+    private static function owned_order( $ref, $token ) {
+        $card = self::get_by_ref( sanitize_text_field( (string) $ref ) );
+        if ( ! $card || ! hash_equals( (string) $card->token, (string) $token ) ) {
+            return new WP_Error( 'not_found', 'Order not found.', array( 'status' => 404 ) );
+        }
+        return $card;
+    }
+
+    public static function rest_order( $request ) {
+        $s = self::settings();
+        if ( empty( $s['enabled'] ) ) return new WP_Error( 'disabled', 'Gift cards are not available right now.', array( 'status' => 400 ) );
+        if ( ! self::rate_ok( 'order', 20 ) ) return new WP_Error( 'slow_down', 'Too many attempts — please try again in a few minutes.', array( 'status' => 429 ) );
+
+        $row = self::parse_order( $request->get_json_params() );
+        if ( is_wp_error( $row ) ) return $row;
+
+        global $wpdb;
+        $row = array_merge( $row, array(
+            'code'       => self::new_code( $row['session_type'], $row['package_type'], $row['recipient_name'], $row['purchaser_name'] ),
+            'token'      => wp_generate_password( 32, false ),
+            'order_ref'  => self::new_ref(),
+            'status'     => 'pending',
+            'balance'    => 0,
+            'created_at' => current_time( 'mysql' ),
+        ) );
         if ( ! $wpdb->insert( self::table(), $row ) ) {
             return new WP_Error( 'save_failed', 'Could not save your order — please try again.', array( 'status' => 500 ) );
         }
         $card = self::get( $wpdb->insert_id );
 
-        $pay_url = '';
-        if ( $card->payment_method === 'card' && class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled() ) {
-            $pay_url = TwellerFlow2_WiPay::checkout_url( 'giftcard', $card->order_ref );
-        } else {
+        if ( ! ( $card->payment_method === 'card' && class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled() ) ) {
             self::email_bank_instructions( $card );
         }
+        return self::order_reply( $card );
+    }
 
-        return rest_ensure_response( array(
-            'ok'        => true,
-            'order_ref' => $card->order_ref,
-            'view_url'  => self::view_url( $card ),
-            'pay_url'   => $pay_url,
-        ) );
+    /**
+     * The buyer stepped back and changed something while the order was still
+     * unpaid: update that order (same ref, same token) instead of making a
+     * second one. A paid or receipt-uploaded order is no longer theirs to edit.
+     */
+    public static function rest_update( $request ) {
+        $s = self::settings();
+        if ( empty( $s['enabled'] ) ) return new WP_Error( 'disabled', 'Gift cards are not available right now.', array( 'status' => 400 ) );
+        if ( ! self::rate_ok( 'update', 40 ) ) return new WP_Error( 'slow_down', 'Too many attempts — please try again in a few minutes.', array( 'status' => 429 ) );
+
+        $d = $request->get_json_params();
+        $card = self::owned_order( $d['ref'] ?? '', $d['token'] ?? '' );
+        if ( is_wp_error( $card ) ) return $card;
+        if ( $card->status !== 'pending' ) {
+            return new WP_Error( 'locked', $card->status === 'verifying'
+                ? 'Your receipt is already with us, so this order can\'t be changed any more.'
+                : 'This order can\'t be changed any more.', array( 'status' => 409 ) );
+        }
+
+        $row = self::parse_order( $d );
+        if ( is_wp_error( $row ) ) return $row;
+
+        // The code is only issued to anyone on payment, so it can follow the
+        // new session / recipient.
+        $row['code'] = self::new_code( $row['session_type'], $row['package_type'], $row['recipient_name'], $row['purchaser_name'], $card->id );
+
+        global $wpdb;
+        $wpdb->update( self::table(), $row, array( 'id' => $card->id ) );
+        $fresh = self::get( $card->id );
+
+        // Bank details quote the amount — send them again if it (or the way
+        // of paying) changed.
+        if ( $fresh->payment_method === 'bank' && ( $card->payment_method !== 'bank' || abs( (float) $card->amount - (float) $fresh->amount ) > 0.001 ) ) {
+            self::email_bank_instructions( $fresh );
+        }
+        return self::order_reply( $fresh );
+    }
+
+    /** The buyer's order page, as data: for a reload in the middle of the flow. */
+    public static function rest_view( $request ) {
+        $card = self::owned_order( $request->get_param( 'ref' ), $request->get_param( 'token' ) );
+        if ( is_wp_error( $card ) ) return $card;
+        return self::order_reply( $card );
     }
 
     public static function rest_receipt( $request ) {
-        $card = self::get_by_ref( sanitize_text_field( (string) $request->get_param( 'ref' ) ) );
-        if ( ! $card || ! hash_equals( (string) $card->token, (string) $request->get_param( 'token' ) ) ) {
-            return new WP_Error( 'not_found', 'Order not found.', array( 'status' => 404 ) );
-        }
+        $card = self::owned_order( $request->get_param( 'ref' ), $request->get_param( 'token' ) );
+        if ( is_wp_error( $card ) ) return $card;
         if ( ! in_array( $card->status, array( 'pending', 'verifying' ), true ) ) {
             return new WP_Error( 'done', 'This order is already paid.', array( 'status' => 400 ) );
         }
@@ -666,7 +906,7 @@ class TwellerFlow2_Gift_Cards {
             . $N::email_button_row( admin_url( 'admin.php?page=tweller-flow-2-giftcards&card=' . $card->id ), 'Review & mark paid' );
         $N::send_raw( self::studio_recipients(), 'Gift card receipt — ' . $card->purchaser_name . ' (' . self::money( $card->amount ) . ')', $body );
 
-        return rest_ensure_response( array( 'ok' => true ) );
+        return self::order_reply( $card );
     }
 
     /** "TT$500 ✓ matches" / "TT$450 — expected TT$500" / "not read". */
@@ -682,9 +922,13 @@ class TwellerFlow2_Gift_Cards {
     /** Booking form: is this code good, and for how much? */
     public static function rest_check( $request ) {
         if ( ! self::rate_ok( 'check', 30 ) ) return new WP_Error( 'slow_down', 'Too many attempts — please try again in a few minutes.', array( 'status' => 429 ) );
+        if ( self::guess_blocked() ) return self::guess_error();
         $card = self::get_by_code( (string) $request->get_param( 'code' ) );
         $err  = self::usable_error( $card );
-        if ( $err ) return new WP_Error( 'invalid', $err, array( 'status' => 400 ) );
+        if ( $err ) {
+            self::guess_failed();
+            return new WP_Error( 'invalid', $err, array( 'status' => 400 ) );
+        }
         return rest_ensure_response( array(
             'ok'      => true,
             'code'    => $card->code,
@@ -769,7 +1013,7 @@ class TwellerFlow2_Gift_Cards {
         $amount = round( (float) $amount, 2 );
         if ( $amount <= 0 ) return new WP_Error( 'bad_amount', 'Enter an amount.' );
         $wpdb->insert( self::table(), array(
-            'code'            => self::new_code(),
+            'code'            => self::new_code( '', '', $recipient_name, '' ),
             'token'           => wp_generate_password( 32, false ),
             'order_ref'       => self::new_ref(),
             'status'          => 'pending',
@@ -953,6 +1197,60 @@ class TwellerFlow2_Gift_Cards {
         return $g ? (float) $g['amount'] : 0.0;
     }
 
+    // ── Clients ───────────────────────────────────────
+    // A client is whoever shares an email with a booking. Matching is done
+    // when asked (not stored), so a recipient who books next month is found
+    // without anything having to be updated.
+
+    /** Bookings made with this email, newest first. */
+    public static function sessions_for_email( $email, $limit = 10 ) {
+        $email = strtolower( trim( (string) $email ) );
+        if ( ! is_email( $email ) ) return array();
+        global $wpdb;
+        $t = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
+        return $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM $t WHERE LOWER(client_email) = %s ORDER BY session_date DESC, id DESC LIMIT %d", $email, (int) $limit
+        ) );
+    }
+
+    /** Lower-cased emails of everyone who has booked — one query, for list badges. */
+    public static function client_emails() {
+        global $wpdb;
+        $t = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
+        return array_flip( array_map( 'strtolower', (array) $wpdb->get_col( "SELECT DISTINCT client_email FROM $t WHERE client_email <> ''" ) ) );
+    }
+
+    /**
+     * Cards a client bought and cards given to them (paid ones only; an
+     * unpaid order is not yet a gift).
+     * @return array{bought: object[], for: object[]}
+     */
+    public static function cards_for_email( $email ) {
+        $out = array( 'bought' => array(), 'for' => array() );
+        $email = strtolower( trim( (string) $email ) );
+        if ( ! is_email( $email ) ) return $out;
+        global $wpdb;
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            'SELECT * FROM ' . self::table() . " WHERE status IN ('active','used','expired') AND (LOWER(purchaser_email) = %s OR LOWER(recipient_email) = %s) ORDER BY created_at DESC LIMIT 50",
+            $email, $email
+        ) );
+        foreach ( (array) $rows as $c ) {
+            if ( strtolower( (string) $c->purchaser_email ) === $email ) $out['bought'][] = $c;
+            if ( strtolower( (string) $c->recipient_email ) === $email ) $out['for'][] = $c;
+        }
+        return $out;
+    }
+
+    /** Bookings a card paid for: [ { session, amount } ], from the ledger. */
+    public static function bookings_for_card( $card_id ) {
+        global $wpdb;
+        $t = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            'SELECT l.amount AS spent, l.created_at AS spent_at, s.* FROM ' . self::ledger_table() . " l INNER JOIN $t s ON s.id = l.session_id WHERE l.card_id = %d AND l.amount < 0 ORDER BY l.id ASC", (int) $card_id
+        ) );
+        return (array) $rows;
+    }
+
     // ── Delivery ──────────────────────────────────────
 
     public static function deliver_if_due( $card ) {
@@ -1072,7 +1370,7 @@ class TwellerFlow2_Gift_Cards {
     public static function sample_tokens( $tokens, $key ) {
         if ( strpos( (string) $key, 'giftcard_' ) !== 0 ) return $tokens;
         $sample = (object) array(
-            'code' => 'TW-ABCD-EFGH-JKLM', 'token' => 'x', 'order_ref' => 'GC-SAMPLE1', 'status' => 'active', 'kind' => 'amount',
+            'code' => 'MINI-JD427', 'token' => 'x', 'order_ref' => 'GC-SAMPLE1', 'status' => 'active', 'kind' => 'amount',
             'package_type' => '', 'session_type' => '', 'amount' => 500, 'balance' => 500,
             'purchaser_name' => 'Jane Sample', 'purchaser_email' => '', 'recipient_name' => 'Alex Sample', 'recipient_email' => 'alex@example.com',
             'message' => 'Happy birthday — can\'t wait to see the photos!', 'send_to' => 'recipient', 'deliver_on' => null, 'expires_at' => null,

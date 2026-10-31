@@ -53,12 +53,22 @@ class TwellerFlow2_Booking_Shortcode {
             'packageLinks' => $pkg_links,
             'preselect' => TwellerFlow2_Booking_Links::requested_key(),
             'preselectPackage' => TwellerFlow2_Booking_Links::requested_package(),
+            'gift' => array( 'enabled' => self::gifts_on() ),
         ));
+    }
+
+    /** Gift cards are sold from this page too (a tile in the session list). */
+    private static function gifts_on() {
+        return class_exists( 'TwellerFlow2_Gift_Cards' ) && TwellerFlow2_Gift_Cards::selling();
     }
 
     public static function render( $atts ) {
         wp_enqueue_style( 'tweller-flow-2-booking' );
         wp_enqueue_script( 'tweller-flow-2-booking' );
+        if ( self::gifts_on() ) {
+            wp_enqueue_style( 'tweller-gift-cards' );
+            wp_enqueue_script( 'tweller-gift-cards' );
+        }
 
         // [tweller_booking session="grads" package="full"] — for a dedicated
         // landing page (e.g. an ad's own page) that should open pre-chosen.
@@ -99,6 +109,13 @@ class TwellerFlow2_Booking_Shortcode {
                     <!-- Session types injected via JS -->
                 </div>
             </div>
+
+            <?php if ( self::gifts_on() ) : ?>
+            <!-- GIFT CARD: same app, its own four steps (Gift / For / You / Pay) -->
+            <div class="tweller-booking__step tweller-booking__step--gift" id="tf2-step-gift" style="display:none;">
+                <?php echo TwellerFlow2_Gift_Cards::render_app( true ); ?>
+            </div>
+            <?php endif; ?>
 
             <!-- STEP 2: Package Selection -->
             <div class="tweller-booking__step" id="tf2-step-2" style="display:none;">
@@ -209,10 +226,10 @@ class TwellerFlow2_Booking_Shortcode {
 
                     <?php if ( class_exists( 'TwellerFlow2_Gift_Cards' ) ) : ?>
                     <div class="tf2-gift" id="tf2-gift">
-                        <button type="button" class="tf2-gift__toggle" id="tf2-gift-toggle" aria-expanded="false" aria-controls="tf2-gift-body">&#127873; Have a gift card?</button>
+                        <button type="button" class="tf2-gift__toggle" id="tf2-gift-toggle" aria-expanded="false" aria-controls="tf2-gift-body"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8M7.5 8a2.5 2.5 0 1 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 1 1 0 5"/></svg><span>Have a gift card?</span></button>
                         <div class="tf2-gift__body" id="tf2-gift-body" hidden>
                             <div class="tf2-gift__row">
-                                <input type="text" id="tf2-gift-code" placeholder="TW-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Gift card code">
+                                <input type="text" id="tf2-gift-code" placeholder="e.g. MINI-JD427" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Gift card code">
                                 <button type="button" id="tf2-gift-apply">Apply</button>
                             </div>
                             <p class="tf2-gift__msg" id="tf2-gift-msg" hidden></p>

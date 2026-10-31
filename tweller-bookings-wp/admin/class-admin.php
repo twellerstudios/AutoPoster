@@ -80,6 +80,15 @@ class TwellerFlow2_Admin {
 
         add_submenu_page(
             'tweller-flow-2',
+            'Gift Cards',
+            'Gift Cards',
+            'manage_options',
+            'tweller-flow-2-giftcards',
+            array( $this, 'page_gift_cards' )
+        );
+
+        add_submenu_page(
+            'tweller-flow-2',
             'Emails',
             'Emails',
             'manage_options',
@@ -682,6 +691,7 @@ class TwellerFlow2_Admin {
             'current_stage'  => 'delivered',
         );
         $tokens  = TwellerFlow2_Email_Templates::session_tokens( $sample );
+        $tokens  = apply_filters( 'tweller_flow_2_email_test_tokens', $tokens, $key );
         $subject = TwellerFlow2_Email_Templates::apply_tokens( $edit['subject'], $tokens );
         $body    = TwellerFlow2_Email_Templates::apply_tokens( $edit['body'], $tokens );
 
@@ -789,6 +799,10 @@ class TwellerFlow2_Admin {
     /**
      * Offerings page — session types & packages shown on the booking form
      */
+    public function page_gift_cards() {
+        include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/gift-cards.php';
+    }
+
     public function page_offerings() {
         $session_types = get_option( 'tweller_flow_2_session_types', array() );
         $packages      = get_option( 'tweller_flow_2_packages', array() );

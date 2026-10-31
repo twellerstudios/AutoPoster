@@ -275,7 +275,7 @@ class TwellerFlow2_Tracker_Shortcode {
                     </div>
                     
                     <?php if ( $idx === 0 && $session->current_stage === 'booked' && $session->payment_status === 'pending' ) : ?>
-                        <?php self::render_wipay_card( $session, (float) $session->total_amount, true ); ?>
+                        <?php self::render_wipay_card( $session, (float) $session->total_amount - (float) $session->deposit_amount, true ); ?>
                         <div class="tf2-tracker__receipt">
                             <div class="tf2-tracker__receipt-header">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--tf2-gold)" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
@@ -287,7 +287,10 @@ class TwellerFlow2_Tracker_Shortcode {
                                     <?php echo wpautop( esc_html( $banking_info ) ); ?>
                                 </div>
                             <?php endif; ?>
-                            <p class="tf2-tracker__receipt-desc">Please transfer <strong>TTD <?php echo number_format($session->total_amount, 2); ?></strong> and upload the receipt screenshot below to verify your booking.</p>
+                            <?php if ( (float) $session->deposit_amount > 0 ) : ?>
+                                <p class="tf2-tracker__receipt-desc">TTD <?php echo number_format( (float) $session->deposit_amount, 2 ); ?> is already covered by your gift card.</p>
+                            <?php endif; ?>
+                            <p class="tf2-tracker__receipt-desc">Please transfer <strong>TTD <?php echo number_format( (float) $session->total_amount - (float) $session->deposit_amount, 2 ); ?></strong> and upload the receipt screenshot below to verify your booking.</p>
                             <form id="tf2-receipt-form" class="tf2-tracker__receipt-form">
                                 <input type="hidden" id="tf2-receipt-code" value="<?php echo esc_attr( $session->tracking_code ); ?>">
                                 

@@ -207,6 +207,19 @@ class TwellerFlow2_Booking_Shortcode {
                         </button>
                     </div>
 
+                    <?php if ( class_exists( 'TwellerFlow2_Gift_Cards' ) ) : ?>
+                    <div class="tf2-gift" id="tf2-gift">
+                        <button type="button" class="tf2-gift__toggle" id="tf2-gift-toggle" aria-expanded="false" aria-controls="tf2-gift-body">&#127873; Have a gift card?</button>
+                        <div class="tf2-gift__body" id="tf2-gift-body" hidden>
+                            <div class="tf2-gift__row">
+                                <input type="text" id="tf2-gift-code" placeholder="TW-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Gift card code">
+                                <button type="button" id="tf2-gift-apply">Apply</button>
+                            </div>
+                            <p class="tf2-gift__msg" id="tf2-gift-msg" hidden></p>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+
                     <div class="tf2-field tf2-confirm-availability" style="background:#F9FAFB; padding:12px; border:1px solid #E5E7EB; border-radius:6px; margin-bottom:15px;">
                         <label style="display:flex; align-items:flex-start; gap:10px; cursor:pointer; font-weight:normal; margin:0;">
                             <input type="checkbox" id="tf2-client-confirmed" required style="width:18px;height:18px; margin-top:3px; flex-shrink:0;">

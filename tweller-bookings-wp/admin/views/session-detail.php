@@ -245,6 +245,10 @@
 
                             <button type="submit" class="tf2-btn tf2-btn--primary">Process Verification</button>
                         </form>
+                        <?php $tf2_gc_sess = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::for_session( $session->id ) : null; ?>
+                        <?php if ( $tf2_gc_sess ) : ?>
+                            <p style="color:#6B7280; font-size:12.5px; margin:8px 0 0;">Enter the receipt amount only — the TTD <?php echo esc_html( number_format( (float) $tf2_gc_sess['amount'], 2 ) ); ?> gift card applied at booking is added automatically.</p>
+                        <?php endif; ?>
                         <?php endif; ?>
                     <?php else: ?>
                         <p style="color:#6B7280; font-size:13px;">Payment is verifying but no receipt was found. Client may have bypassed standard upload or an error occurred.</p>
@@ -293,6 +297,13 @@
                         <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Booked From</span>
                             <span class="tf2-client-info__value" title="<?php echo esc_attr( implode( "\n", $tf2_attr_bits ) ); ?>"><?php echo esc_html( TwellerFlow2_Booking_Links::describe( $tf2_attr ) ); ?></span>
+                        </div>
+                        <?php endif; ?>
+                        <?php $tf2_gc_used = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::for_session( $session->id ) : null; ?>
+                        <?php if ( $tf2_gc_used ) : ?>
+                        <div class="tf2-client-info__item">
+                            <span class="tf2-client-info__label">Gift Card</span>
+                            <span class="tf2-client-info__value"><a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-giftcards&card=' . (int) $tf2_gc_used['card_id'] ) ); ?>"><?php echo esc_html( $tf2_gc_used['code'] ); ?></a> &minus; TTD <?php echo esc_html( number_format( (float) $tf2_gc_used['amount'], 2 ) ); ?></span>
                         </div>
                         <?php endif; ?>
                         <div class="tf2-client-info__item">

@@ -95,7 +95,7 @@ class TwellerFlow2_Session {
         global $wpdb;
         $cols = wp_cache_get( 'tf2_session_columns', 'tweller' );
         if ( ! is_array( $cols ) ) {
-            $cols = (array) $wpdb->get_col( 'SHOW COLUMNS FROM `' . $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS . '`' );
+            $cols = (array) $wpdb->get_col( 'SHOW COLUMNS FROM ' . $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS );
             wp_cache_set( 'tf2_session_columns', $cols, 'tweller' );
         }
         return in_array( $name, $cols, true );
@@ -226,7 +226,10 @@ class TwellerFlow2_Session {
         }
 
         if ( $approve ) {
-            $amt    = round( (float) $amount, 2 );
+            // A gift card applied at booking is money already received; the
+            // amount entered here is what the receipt shows on top of it.
+            $gift   = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::applied_amount( $id ) : 0;
+            $amt    = round( (float) $amount + $gift, 2 );
             $total  = (float) $session->total_amount;
             $status = ( $total > 0 && $amt >= $total ) ? 'paid' : 'deposit';
 

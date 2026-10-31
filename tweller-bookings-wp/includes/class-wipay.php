@@ -102,7 +102,7 @@ class TwellerFlow2_WiPay {
         $type = sanitize_text_field( (string) $request->get_param( 'type' ) );
         $ref  = sanitize_text_field( (string) $request->get_param( 'ref' ) );
 
-        if ( ! in_array( $type, array( 'booking', 'print' ), true ) || $ref === '' ) {
+        if ( ! in_array( $type, array( 'booking', 'print', 'giftcard' ), true ) || $ref === '' ) {
             self::redirect_with( home_url( '/' ), array( 'payment' => 'error', 'pmsg' => 'Invalid payment link.' ) );
         }
 
@@ -121,13 +121,21 @@ class TwellerFlow2_WiPay {
             if ( $session->payment_status === 'paid' ) {
                 self::redirect_with( self::entity_url( 'booking', $ref ), array( 'payment' => 'error', 'pmsg' => 'This booking is already fully paid.' ) );
             }
-            $amount = (float) $session->total_amount
-                    - ( $session->payment_status === 'deposit' ? (float) $session->deposit_amount : 0 );
+            // Whatever has been received already — a deposit, or a gift card
+            // applied at booking — comes off what the card is charged.
+            $amount = (float) $session->total_amount - (float) $session->deposit_amount;
             $customer = self::customer_fields(
                 $session->client_name,
                 $session->client_email,
                 isset( $session->client_phone ) ? $session->client_phone : ''
             );
+        } elseif ( $type === 'giftcard' ) {
+            $gc = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::wipay_details( $ref ) : new WP_Error( 'off', 'Gift cards are not available.' );
+            if ( is_wp_error( $gc ) ) {
+                self::redirect_with( self::entity_url( 'giftcard', $ref ), array( 'payment' => 'error', 'pmsg' => $gc->get_error_message() ) );
+            }
+            $amount   = (float) $gc['amount'];
+            $customer = self::customer_fields( $gc['name'], $gc['email'], $gc['phone'] );
         } else {
             if ( ! class_exists( 'TwellerFlow2_Prints' ) ) {
                 self::redirect_with( home_url( '/' ), array( 'payment' => 'error', 'pmsg' => 'Print orders are not available.' ) );
@@ -295,8 +303,9 @@ class TwellerFlow2_WiPay {
             }
             do_action( 'tweller_wipay_paid', 'booking', $ref, $params );
         } else {
-            // The prints module hooks this to mark the order paid + email.
-            do_action( 'tweller_wipay_paid', 'print', $ref, $params );
+            // The prints and gift card modules hook this to mark their
+            // order paid and send its emails.
+            do_action( 'tweller_wipay_paid', $type, $ref, $params );
         }
 
         self::log( $type, $ref, 'success', 'TXN ' . $txn . ' — TT$' . $total_fmt . ' verified' );
@@ -355,6 +364,10 @@ class TwellerFlow2_WiPay {
 
     /** The public page a customer should land back on for an entity. */
     private static function entity_url( $type, $ref ) {
+        if ( $type === 'giftcard' ) {
+            $card = ( $ref !== '' && class_exists( 'TwellerFlow2_Gift_Cards' ) ) ? TwellerFlow2_Gift_Cards::get_by_ref( $ref ) : null;
+            return $card ? TwellerFlow2_Gift_Cards::view_url( $card ) : ( class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::page_url() : home_url( '/' ) );
+        }
         if ( $type === 'print' ) {
             // Land back on the customer's own tokenized order portal so the
             // payment banner shows against their order, not the storefront.

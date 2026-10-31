@@ -182,6 +182,10 @@ class TwellerFlow2_Photo_Automation {
             'count'   => count( $list ),
             'cover'   => TwellerFlow2_Gallery::get_cover( $session ),
             'stage'   => $session->current_stage,
+            // Posting rules for the app's "Post or save photos" screen.
+            'social'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::info( $session ) : null,
+            'client_name'  => $session->client_name,
+            'session_type' => TwellerFlow2_Session::session_type_label( $session ),
         ));
     }
 
@@ -306,6 +310,7 @@ class TwellerFlow2_Photo_Automation {
             'booking_url'   => self::get_booking_page_url(),
             // Per-session links for the app's "Share booking link" picker.
             'booking_links' => class_exists( 'TwellerFlow2_Booking_Links' ) ? TwellerFlow2_Booking_Links::all_links() : array(),
+            'social_ready'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::ready_list() : array(),
             'packages'      => self::get_packages_list(),
         ));
     }
@@ -426,6 +431,8 @@ class TwellerFlow2_Photo_Automation {
             'receipt'    => $receipt_out,
             'payment'    => $payment,
             'links'      => $links,
+            'session_type_label' => TwellerFlow2_Session::session_type_label( $session ),
+            'social'     => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::info( $session ) : null,
         ));
     }
 

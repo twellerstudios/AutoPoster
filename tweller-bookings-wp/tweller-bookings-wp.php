@@ -3,7 +3,7 @@
  * Plugin Name: Tweller Bookings WP
  * Plugin URI: https://twellerstudios.com
  * Description: Photography session workflow — booking, pipeline tracking, client proof uploads, photo selection portal, gallery delivery, and WiPay payment integration.
- * Version: 3.56.0
+ * Version: 3.57.0
  * Author: Tweller Studios
  * Author URI: https://twellerstudios.com
  * License: GPL v2 or later
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'TWELLER_FLOW_2_VERSION', '3.56.0' );
+define( 'TWELLER_FLOW_2_VERSION', '3.57.0' );
 define( 'TWELLER_FLOW_2_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TWELLER_FLOW_2_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TWELLER_FLOW_2_TABLE_SESSIONS', 'tweller_sessions' );
@@ -37,6 +37,8 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-culling.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-api.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-shortcode.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-links.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-social-posting.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gift-cards.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-contacts.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-calendar.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-prints.php';
@@ -214,6 +216,7 @@ function tweller_flow_2_ensure_culling_page() {
  * Plugin deactivation
  */
 function tweller_flow_2_deactivate() {
+    wp_clear_scheduled_hook( 'tweller_giftcards_deliver' );
     flush_rewrite_rules();
 }
 register_deactivation_hook( __FILE__, 'tweller_flow_2_deactivate' );
@@ -246,6 +249,8 @@ function tweller_flow_2_init() {
     TwellerFlow2_Booking_API::init();
     TwellerFlow2_Booking_Shortcode::init();
     TwellerFlow2_Booking_Links::init();
+    TwellerFlow2_Social_Posting::init();
+    TwellerFlow2_Gift_Cards::init();
     TwellerFlow2_Google_Contacts::init();
     TwellerFlow2_Google_Calendar::init();
     TwellerFlow2_Prints::init();

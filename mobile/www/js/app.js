@@ -365,6 +365,27 @@
             wrap.appendChild(att);
         }
 
+        // Ready to post — recent galleries the client lets us share
+        if ((data.social_ready || []).length) {
+            var rp = el('<div class="card"><div class="card__title">Ready to post</div></div>');
+            data.social_ready.slice(0, 5).forEach(function (g) {
+                var left = g.remaining === null ? 'Post as many as you like' : g.remaining + ' left to post';
+                var row = el(
+                    '<div class="row">' +
+                        '<span class="avatar avatar--sm">' + esc(initials(g.client_name)) + '</span>' +
+                        '<span class="row__body"><div class="row__name">' + esc(g.client_name) + '</div>' +
+                        '<div class="row__meta">' + esc((g.session_type ? g.session_type + ' · ' : '') + left) + '</div></span>' +
+                        '<span class="row__chev">' + ICONS.chev + '</span>' +
+                    '</div>'
+                );
+                row.addEventListener('click', function () {
+                    push(function () { renderSocialPicks(g.tracking_code, g.client_name); });
+                });
+                rp.appendChild(row);
+            });
+            wrap.appendChild(rp);
+        }
+
         // Up next
         var up = el('<div class="card"><div class="card__title">Up next</div></div>');
         if ((data.upcoming || []).length) {
@@ -831,6 +852,16 @@
             });
             gal.appendChild(manageBtn);
 
+            var postBtn = el('<button class="btn btn--sm btn--dark" style="margin-top:8px;">📣 Post or save photos</button>');
+            postBtn.addEventListener('click', function () {
+                push(function () { renderSocialPicks(code, s.client_name); });
+            });
+            if (d.social && d.social.label) {
+                var tone = d.social.limit === 0 ? 'pill--red' : (d.social.limit === null ? 'pill--green' : 'pill--gold');
+                gal.appendChild(el('<div style="margin-top:12px;"><span class="pill ' + tone + '"><span class="pill__dot"></span>' + esc(d.social.label) + '</span></div>'));
+            }
+            gal.appendChild(postBtn);
+
             var labBtn = el('<button class="btn btn--ghost btn--sm" style="margin-top:8px;">🖨 Send album to print lab</button>');
             labBtn.addEventListener('click', function () {
                 push(function () { renderSendToLab(d); });
@@ -1293,6 +1324,274 @@
         });
         document.body.appendChild(veil);
         document.body.appendChild(sh);
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  POST OR SAVE — pick gallery photos, share to social or save
+    // ═════════════════════════════════════════════════════════════
+    //
+    // Every client chose at booking how their photos may be shared: none,
+    // up to 5, or as many as we like. The server owns that rule and keeps
+    // count of what was posted, so "up to 5" holds across every visit here.
+
+    function capPlugin(name) {
+        return window.Capacitor && window.Capacitor.Plugins ? window.Capacitor.Plugins[name] : null;
+    }
+
+    function isNativeApp() {
+        return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+    }
+
+    function safeName(s) {
+        return String(s || 'Client').replace(/[^A-Za-z0-9 _-]/g, '').trim() || 'Client';
+    }
+
+    async function renderSocialPicks(code, clientName) {
+        var myScreen = currentScreen();
+        view.innerHTML = '';
+        view.appendChild(topbar('Post or save — ' + clientName));
+        view.appendChild(el('<div class="wrap"><div class="skeleton" style="height:240px;"></div></div>'));
+
+        var g;
+        try {
+            g = await TwellerApi.fetchGallery(code);
+        } catch (e) {
+            if (currentScreen() !== myScreen) return;
+            view.innerHTML = '';
+            view.appendChild(topbar('Post or save — ' + clientName));
+            view.appendChild(el('<div class="wrap"><div class="card"><p class="empty">Could not load the gallery.<br>' + esc(e.message) + '</p></div></div>'));
+            return;
+        }
+        if (currentScreen() !== myScreen) return;
+        paintSocialPicks(code, clientName, g);
+    }
+
+    function paintSocialPicks(code, clientName, g) {
+        var photos = g.photos || [];
+        var social = g.social || { limit: null, remaining: null, posted: [], label: '' };
+        var postedSet = {};
+        (social.posted || []).forEach(function (id) { postedSet[id] = true; });
+        var selected = {};   // id -> photo, in tap order
+        var order = [];
+
+        var screen = el('<div class="screen"></div>');
+        screen.appendChild(topbar('Post or save — ' + clientName));
+        var wrap = el('<div class="wrap"></div>');
+        screen.appendChild(wrap);
+
+        // ── The client's sharing choice, up front ──
+        var tone = social.limit === 0 ? 'pill--red' : (social.limit === null ? 'pill--green' : 'pill--gold');
+        var rule = el('<div class="card"></div>');
+        rule.appendChild(el('<span class="pill ' + tone + '"><span class="pill__dot"></span>' + esc(social.label || 'Sharing choice not recorded') + '</span>'));
+        if (social.limit === 0) {
+            rule.appendChild(el('<p class="hint">This client asked for privacy — sharing to social is off. You can still save photos to the phone.</p>'));
+        } else if (social.limit !== null) {
+            rule.appendChild(el('<p class="hint">' + (social.posted || []).length + ' of ' + social.limit + ' already posted · <strong>' + social.remaining + ' left</strong>. Re-sharing a photo you already posted doesn\'t count again.</p>'));
+        } else if ((social.posted || []).length) {
+            rule.appendChild(el('<p class="hint">' + social.posted.length + ' posted so far.</p>'));
+        }
+        if (g.session_type) rule.appendChild(el('<p class="hint" style="margin-bottom:0;">' + esc(g.session_type) + '</p>'));
+        wrap.appendChild(rule);
+
+        // ── Grid ──
+        var gridCard = el(
+            '<div class="card"><div class="card__title"><span>Tap to pick (' + photos.length + ')</span>' +
+            '<button class="link" id="sp-clear">Clear</button></div><div class="gal-grid gal-grid--select"></div></div>'
+        );
+        var grid = gridCard.querySelector('.gal-grid');
+        photos.forEach(function (p) {
+            var t = el(
+                '<div class="gal-thumb' + (postedSet[p.id] ? ' gal-thumb--posted' : '') + '">' +
+                    '<img src="' + esc(p.thumb_url) + '" loading="lazy" alt="">' +
+                    '<span class="gal-thumb__check">✓</span>' +
+                '</div>'
+            );
+            t.addEventListener('click', function () {
+                if (selected[p.id]) {
+                    delete selected[p.id];
+                    order = order.filter(function (x) { return x !== p.id; });
+                    t.classList.remove('gal-thumb--selected');
+                } else {
+                    selected[p.id] = p;
+                    order.push(p.id);
+                    t.classList.add('gal-thumb--selected');
+                }
+                refresh();
+            });
+            p._el = t;
+            grid.appendChild(t);
+        });
+        if (!photos.length) gridCard.appendChild(el('<p class="empty">Nothing in the gallery yet.</p>'));
+        gridCard.querySelector('#sp-clear').addEventListener('click', function () {
+            selected = {}; order = [];
+            photos.forEach(function (p) { p._el.classList.remove('gal-thumb--selected'); });
+            refresh();
+        });
+        wrap.appendChild(gridCard);
+
+        // ── Action bar ──
+        var bar = el(
+            '<div class="sp-bar">' +
+                '<div class="sp-bar__note" id="sp-note">Pick photos to share or save.</div>' +
+                '<div class="btn-row">' +
+                    '<button class="btn btn--dark" id="sp-share">Share</button>' +
+                    '<button class="btn btn--ghost" id="sp-save">Save to phone</button>' +
+                '</div>' +
+            '</div>'
+        );
+        var shareBtn = bar.querySelector('#sp-share');
+        var saveBtn = bar.querySelector('#sp-save');
+        var note = bar.querySelector('#sp-note');
+        screen.appendChild(bar);
+
+        function picks() { return order.map(function (id) { return selected[id]; }); }
+        function newOnes() { return order.filter(function (id) { return !postedSet[id]; }); }
+
+        function refresh() {
+            var n = order.length;
+            var fresh = newOnes().length;
+            saveBtn.disabled = !n;
+            saveBtn.textContent = n ? 'Save ' + n + ' to phone' : 'Save to phone';
+
+            var blocked = '';
+            if (social.limit === 0) blocked = 'Client asked not to be posted.';
+            else if (social.limit !== null && fresh > social.remaining) {
+                blocked = 'Only ' + social.remaining + ' more can be posted for this client — unpick ' + (fresh - social.remaining) + '.';
+            }
+            shareBtn.disabled = !n || !!blocked;
+            shareBtn.textContent = n ? 'Share ' + n : 'Share';
+            note.textContent = blocked || (n ? n + ' picked' + (n > 10 ? ' · Instagram takes up to 10 per post' : '') : 'Pick photos to share or save.');
+            note.classList.toggle('sp-bar__note--warn', !!blocked);
+        }
+        refresh();
+
+        shareBtn.addEventListener('click', async function () {
+            var list = picks();
+            if (!list.length) return;
+            shareBtn.disabled = true;
+            try {
+                var shared = await shareGalleryPhotos(list, clientName, function (i, total) {
+                    note.textContent = 'Preparing ' + i + ' of ' + total + '…';
+                });
+                if (!shared) { refresh(); return; }   // closed the share sheet
+                var fresh = newOnes();
+                if (fresh.length) {
+                    var res = await TwellerApi.markPosted(code, fresh);
+                    social = res.social || social;
+                    (social.posted || []).forEach(function (id) { postedSet[id] = true; });
+                }
+                toast('Shared ✓');
+                renderSocialPicks(code, clientName);
+            } catch (e) {
+                toast('Could not share: ' + e.message, 5000);
+                refresh();
+            }
+        });
+
+        saveBtn.addEventListener('click', async function () {
+            var list = picks();
+            if (!list.length) return;
+            saveBtn.disabled = true;
+            try {
+                var where = await saveGalleryPhotos(list, clientName, function (i, total) {
+                    note.textContent = 'Saving ' + i + ' of ' + total + '…';
+                });
+                toast('Saved ' + list.length + ' photo' + (list.length === 1 ? '' : 's') + (where ? ' to ' + where : '') + ' ✓', 4500);
+            } catch (e) {
+                toast('Could not save: ' + e.message, 5000);
+            }
+            refresh();
+        });
+
+        view.innerHTML = '';
+        view.appendChild(screen);
+    }
+
+    /**
+     * Hand full-quality photos to the phone's share sheet (Instagram,
+     * Facebook, WhatsApp…). Resolves true when shared, false when the sheet
+     * was dismissed — only a real share counts against the client's limit.
+     */
+    async function shareGalleryPhotos(list, clientName, onProgress) {
+        var FS = capPlugin('Filesystem'), Share = capPlugin('Share');
+        if (isNativeApp() && FS && Share) {
+            var uris = [];
+            for (var i = 0; i < list.length; i++) {
+                onProgress(i + 1, list.length);
+                var path = 'share/' + list[i].filename;
+                await FS.downloadFile({ url: list[i].url, path: path, directory: 'CACHE', recursive: true });
+                uris.push((await FS.getUri({ path: path, directory: 'CACHE' })).uri);
+            }
+            try {
+                await Share.share({ files: uris, dialogTitle: 'Post ' + clientName + '\'s photos' });
+                return true;
+            } catch (e) {
+                if (/cancel/i.test(String(e && e.message))) return false;
+                throw e;
+            }
+        }
+
+        // Browser build: Web Share with files where the browser has it.
+        if (navigator.canShare && window.File) {
+            var files = [];
+            for (var j = 0; j < list.length; j++) {
+                onProgress(j + 1, list.length);
+                var blob = await (await fetch(list[j].url)).blob();
+                files.push(new File([blob], list[j].filename, { type: blob.type || 'image/jpeg' }));
+            }
+            if (navigator.canShare({ files: files })) {
+                try { await navigator.share({ files: files }); return true; }
+                catch (e) { if (e && e.name === 'AbortError') return false; throw e; }
+            }
+        }
+        throw new Error('sharing photos needs the installed app');
+    }
+
+    /**
+     * Save full-quality photos to the phone: Pictures/Tweller Studios/<client>
+     * so they show in the Gallery / Google Photos. Falls back to Documents if
+     * this Android version won't let the app write to Pictures.
+     */
+    async function saveGalleryPhotos(list, clientName, onProgress) {
+        var FS = capPlugin('Filesystem');
+        if (isNativeApp() && FS) {
+            try { await FS.requestPermissions(); } catch (e) {}
+            var folder = 'Tweller Studios/' + safeName(clientName);
+            var targets = [
+                { directory: 'EXTERNAL_STORAGE', prefix: 'Pictures/' + folder, label: 'Pictures/' + folder },
+                { directory: 'DOCUMENTS', prefix: folder, label: 'Documents/' + folder }
+            ];
+            for (var t = 0; t < targets.length; t++) {
+                try {
+                    for (var i = 0; i < list.length; i++) {
+                        onProgress(i + 1, list.length);
+                        await FS.downloadFile({
+                            url: list[i].url,
+                            path: targets[t].prefix + '/' + list[i].filename,
+                            directory: targets[t].directory,
+                            recursive: true
+                        });
+                    }
+                    return targets[t].label;
+                } catch (e) {
+                    if (t === targets.length - 1) throw e;
+                }
+            }
+        }
+
+        // Browser build: one download per photo.
+        for (var k = 0; k < list.length; k++) {
+            onProgress(k + 1, list.length);
+            var a = document.createElement('a');
+            a.href = list[k].url;
+            a.download = list[k].filename;
+            a.target = '_blank';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            await new Promise(function (r) { setTimeout(r, 350); });
+        }
+        return '';
     }
 
     async function renderGalleryManage(code, clientName) {

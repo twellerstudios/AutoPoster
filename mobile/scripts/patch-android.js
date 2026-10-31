@@ -40,6 +40,22 @@ for (const perm of PERMISSIONS) {
     added.push(perm);
 }
 
+// "Save to phone" writes into Pictures/. Android 10 and older need the
+// storage permission (newer versions don't, and ignore it); Android 10 also
+// needs legacy storage to write outside the app's own folder.
+const STORAGE_PERM = 'android.permission.WRITE_EXTERNAL_STORAGE';
+if (xml.indexOf('android:name="' + STORAGE_PERM + '"') === -1) {
+    xml = xml.replace(
+        /<application/,
+        '    <uses-permission android:name="' + STORAGE_PERM + '" android:maxSdkVersion="29" />\n\n    <application'
+    );
+    added.push(STORAGE_PERM + ' (Android 10 and older)');
+}
+if (xml.indexOf('requestLegacyExternalStorage') === -1) {
+    xml = xml.replace(/<application(\s)/, '<application android:requestLegacyExternalStorage="true"$1');
+    added.push('requestLegacyExternalStorage');
+}
+
 for (const f of FEATURES) {
     if (xml.indexOf('android:name="' + f.name + '"') !== -1) continue;
     xml = xml.replace(
@@ -50,11 +66,11 @@ for (const f of FEATURES) {
 }
 
 if (xml === before) {
-    console.log('[patch-android] AndroidManifest.xml already has the camera permission — nothing to do.');
+    console.log('[patch-android] AndroidManifest.xml is already patched — nothing to do.');
     process.exit(0);
 }
 
 fs.writeFileSync(MANIFEST, xml, 'utf8');
 console.log('[patch-android] Added to AndroidManifest.xml:');
 added.forEach(a => console.log('  + ' + a));
-console.log('[patch-android] Rebuild the app for the scanner to get camera access.');
+console.log('[patch-android] Rebuild the app for these to take effect.');

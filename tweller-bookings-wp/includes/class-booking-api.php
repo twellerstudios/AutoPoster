@@ -213,6 +213,24 @@ class TwellerFlow2_Booking_API {
             $pricing = TwellerFlow2_Image_Consent::price_booking( $package['price'], $consent, $client_email );
         }
 
+        // Gift card: taken off the card up front (atomically, so two bookings
+        // can't spend the same balance) and counted as money received. Put
+        // back below if the booking itself fails.
+        $gift_code = '';
+        $gift_take = 0.0;
+        if ( ! empty( $data['gift_code'] ) && class_exists( 'TwellerFlow2_Gift_Cards' ) ) {
+            $gift = TwellerFlow2_Gift_Cards::get_by_code( $data['gift_code'] );
+            $gift_err = TwellerFlow2_Gift_Cards::usable_error( $gift );
+            if ( $gift_err ) {
+                return new WP_Error( 'gift_card', $gift_err, array( 'status' => 400 ) );
+            }
+            $gift_code = $gift->code;
+            $gift_take = TwellerFlow2_Gift_Cards::redeem( $gift_code, $pricing['total'], 'Booking — ' . sanitize_text_field( $data['client_name'] ) );
+            if ( $gift_take <= 0 && $pricing['total'] > 0 ) {
+                return new WP_Error( 'gift_card', 'That gift card could not be applied — please try again.', array( 'status' => 400 ) );
+            }
+        }
+
         $session_data = array(
             'client_name' => sanitize_text_field( $data['client_name'] ),
             'client_email' => $client_email,
@@ -225,15 +243,37 @@ class TwellerFlow2_Booking_API {
             'location' => sanitize_text_field( $data['location'] ?? '' ),
             'notes' => sanitize_textarea_field( $data['notes'] ?? '' ),
             'payment_status' => 'pending',
-            'deposit_amount' => 0, // Bank transfer to follow
+            'deposit_amount' => $gift_take, // gift card, if any; bank transfer / card to follow
             'total_amount' => $pricing['total'],
-            'members_count' => $package['members']
+            'members_count' => $package['members'],
+            // A gift-card booking sends its own emails below, once the gift
+            // is on record — the standard welcome would ask for a deposit
+            // the card may already cover.
+            'skip_notifications' => $gift_take > 0,
         );
 
         $session_id = TwellerFlow2_Session::create( $session_data );
 
         if ( ! $session_id ) {
+            if ( $gift_take > 0 ) {
+                $gc = TwellerFlow2_Gift_Cards::get_by_code( $gift_code );
+                if ( $gc ) TwellerFlow2_Gift_Cards::credit( $gc->id, $gift_take, 'Refunded — booking could not be created' );
+            }
             return new WP_Error( 'create_failed', 'Could not create booking.', array( 'status' => 500 ) );
+        }
+
+        if ( $gift_take > 0 ) {
+            TwellerFlow2_Gift_Cards::attach_to_session( $gift_code, $gift_take, $session_id );
+            $fresh = TwellerFlow2_Session::get( $session_id );
+            TwellerFlow2_Session::record_stage_history( $session_id, 'booked', 0, 'Gift card ' . $gift_code . ' applied — TT$' . number_format( $gift_take, 2 ) );
+            if ( $gift_take + 0.004 >= (float) $pricing['total'] / 2 ) {
+                // The card covers the deposit: confirmed straight away, with
+                // the confirmation email + confirmed calendar invite.
+                TwellerFlow2_Session::verify_receipt( $session_id, 'approve', 0 );
+            } else {
+                TwellerFlow2_Notifications::on_stage_change( $session_id, 'booked' );
+            }
+            TwellerFlow2_Notifications::notify_studio_new_booking( $session_id );
         }
 
         // Record the consent choice and settle the client-level credits: a
@@ -257,7 +297,8 @@ class TwellerFlow2_Booking_API {
         return rest_ensure_response( array(
             'success' => true,
             'session_id' => $session_id,
-            'tracking_code' => $session->tracking_code
+            'tracking_code' => $session->tracking_code,
+            'gift_applied' => $gift_take,
         ) );
     }
 

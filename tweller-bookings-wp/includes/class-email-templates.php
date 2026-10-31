@@ -192,7 +192,9 @@ class TwellerFlow2_Email_Templates {
             'prints_url'      => esc_url( $prints ),
             'review_url'      => esc_url( $review ),
             'total'           => 'TTD $' . number_format( $total, 2 ),
-            'deposit'         => 'TTD $' . number_format( $total / 2, 2 ),
+            // Still owed to secure the date: 50%, less anything already in
+            // (a gift card applied at booking).
+            'deposit'         => 'TTD $' . number_format( max( 0, $total / 2 - $paid ), 2 ),
             'balance'         => 'TTD $' . number_format( $balance, 2 ),
             'banking_details' => nl2br( esc_html( trim( $banking ) ) ),
             // Branded blocks (already HTML — do not escape when inserted)
@@ -215,7 +217,7 @@ class TwellerFlow2_Email_Templates {
     public static function registry() {
         $common = array( 'client_name', 'first_name', 'package', 'shoot_code', 'tracker_url' );
 
-        return array(
+        $registry = array(
             'booked' => array(
                 'group'   => 'Client — booking',
                 'label'   => 'Booking welcome (spot reserved)',
@@ -557,6 +559,12 @@ class TwellerFlow2_Email_Templates {
                     . "{{pricing_button}}",
             ),
         );
+
+        // Gift card emails live with the gift card module.
+        if ( class_exists( 'TwellerFlow2_Gift_Cards' ) ) {
+            $registry = array_merge( $registry, TwellerFlow2_Gift_Cards::email_registry() );
+        }
+        return $registry;
     }
 
     public static function registry_entry( $key ) {

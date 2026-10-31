@@ -28,6 +28,67 @@ const tfBooking = {
         this.captureAttribution();
         this.restoreState();
         this.applyDeepLink();
+        this.wireGiftCard();
+    },
+
+    // ── Gift card ──────────────────────────────────────
+    // Checked against the server as soon as it's entered so the summary can
+    // show what's left to pay; the server re-checks and takes it at booking.
+
+    gift: null,   // { code, balance, label }
+
+    wireGiftCard() {
+        const toggle = document.getElementById('tf2-gift-toggle');
+        const body = document.getElementById('tf2-gift-body');
+        const input = document.getElementById('tf2-gift-code');
+        const apply = document.getElementById('tf2-gift-apply');
+        if (!toggle || !body || !input || !apply) return;
+
+        const open = () => { body.hidden = false; toggle.setAttribute('aria-expanded', 'true'); };
+        toggle.addEventListener('click', () => {
+            if (body.hidden) { open(); input.focus(); }
+            else { body.hidden = true; toggle.setAttribute('aria-expanded', 'false'); }
+        });
+        apply.addEventListener('click', () => this.applyGiftCard(input.value));
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); this.applyGiftCard(input.value); }
+        });
+
+        // From the recipient's gift email (?gift=CODE), or a saved draft.
+        const fromUrl = new URLSearchParams(location.search).get('gift');
+        const saved = (this.readState() || {}).giftCode;
+        const code = fromUrl || saved;
+        if (code) { open(); input.value = code; this.applyGiftCard(code, true); }
+    },
+
+    async applyGiftCard(raw, quiet) {
+        const msg = document.getElementById('tf2-gift-msg');
+        const code = String(raw || '').trim();
+        const say = (text, ok) => {
+            msg.textContent = text;
+            msg.hidden = !text;
+            msg.className = 'tf2-gift__msg' + (ok ? ' tf2-gift__msg--ok' : ' tf2-gift__msg--bad');
+        };
+        if (!code) { this.gift = null; say(''); this.refreshSummary(); return; }
+
+        say('Checking…', true);
+        try {
+            const res = await fetch(`${window.twellerBooking.restUrl}giftcards/check?code=${encodeURIComponent(code)}`);
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.message || 'That code wasn\'t recognised.');
+            this.gift = { code: data.code, balance: Number(data.balance) || 0, label: data.label };
+            document.getElementById('tf2-gift-code').value = data.code;
+            say(`✓ ${data.label} — TT$${this.gift.balance.toLocaleString()} available`, true);
+        } catch (e) {
+            this.gift = null;
+            say(quiet ? '' : e.message, false);
+        }
+        this.saveState();
+        this.refreshSummary();
+    },
+
+    refreshSummary() {
+        if (this.step === 4 && this.selectedPackageData && this.selectedDate) this.renderSummary();
     },
 
     // ── Per-session links (/book-us/grads/, /book-us/grads/full/) ──
@@ -208,6 +269,7 @@ const tfBooking = {
                 timeStr: this.selectedTimeStr,
                 timeDisplay: this.selectedTimeDisplay,
                 consent: consent ? consent.value : 'limited',
+                giftCode: this.gift ? this.gift.code : '',
                 name:  el('tf2-client-name')  ? el('tf2-client-name').value  : '',
                 email: el('tf2-client-email') ? el('tf2-client-email').value : '',
                 phone: el('tf2-client-phone') ? el('tf2-client-phone').value : '',
@@ -482,11 +544,20 @@ const tfBooking = {
             lines = `<div style="font-size:12.5px; color:#C9A227; margin-top:8px;">✓ You'll earn a discount on your next session.</div>`;
         }
 
+        let giftLines = '';
+        if (this.gift && this.gift.balance > 0) {
+            const use = Math.min(this.gift.balance, total);
+            giftLines = `
+                <div style="display:flex; justify-content:space-between; font-size:14px; margin-top:8px; color:#C9A227;"><span>Gift card ${this.gift.code}</span><span>− TTD ${fmt(use)}</span></div>
+                <div style="margin-top: 6px; font-weight:700;">To pay: TTD ${fmt(total - use)}</div>`;
+        }
+
         summary.innerHTML = `
             <h4>${this.selectedPackageData.name}</h4>
             <div class="tf2-summary-detail">${d.toLocaleDateString(undefined, options)} at ${this.selectedTimeDisplay}</div>
             ${lines}
             <div style="margin-top: 10px; opacity: 0.95; font-weight:600;">Total: TTD ${fmt(total)}</div>
+            ${giftLines}
         `;
     },
 
@@ -578,7 +649,8 @@ const tfBooking = {
             session_date: this.selectedDate,
             session_time: this.selectedTimeStr,
             image_consent: (document.querySelector('input[name="tf2_image_consent"]:checked') || {}).value || 'limited',
-            attribution: this.readAttribution() || {}
+            attribution: this.readAttribution() || {},
+            gift_code: this.gift ? this.gift.code : ''
         };
 
         const loading = document.getElementById('tf2-booking-loading');

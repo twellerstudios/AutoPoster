@@ -115,6 +115,13 @@ var TwellerApi = (function () {
         });
     }
 
+    /** Record photos just shared to social; returns the updated limits. */
+    async function markPosted(code, ids) {
+        return postForm(base() + '/automation/gallery/' + encodeURIComponent(code) + '/posted', {
+            photo_ids: ids.join(',')
+        });
+    }
+
     async function setGalleryCover(code, photoId, posX, posY) {
         var params = {};
         if (photoId) params.photo_id = photoId;
@@ -449,6 +456,7 @@ var TwellerApi = (function () {
         createSession: createSession,
         deleteSession: deleteSession,
         fetchGallery: fetchGallery,
+        markPosted: markPosted,
         deleteGalleryPhotos: deleteGalleryPhotos,
         setGalleryCover: setGalleryCover,
         fetchPrintOrders: fetchPrintOrders,

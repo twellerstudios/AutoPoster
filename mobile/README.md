@@ -28,6 +28,12 @@ orders.
 - **Manage gallery** — see every delivered photo in-app before the client
   does, set the cover photo, tap to place its focal point, and delete photos
   (singly or in a batch).
+- **Post or save photos** — from any delivered gallery (or Home → **Ready to
+  post**): tap photos, then **Share** to Instagram / Facebook / WhatsApp at full
+  quality, or **Save to phone** (Pictures/Tweller Studios/<client>, shows in
+  Google Photos). Follows each client's sharing choice from booking: "do not
+  post" blocks sharing, "up to 5" is counted across every post, already-posted
+  photos are tagged.
 - **Print orders** — every order from client galleries and the public print
   page: items with thumbnails, totals, one-tap status updates (with optional
   customer email), and a copy-ready print list for the lab.
@@ -71,7 +77,8 @@ The app isn't on the Play Store — it's built from this folder and installed
 straight onto the phone. Nothing lives only on the old phone (sessions,
 galleries and orders are all on the website), so a new phone just needs:
 
-1. On the computer: `git pull`, then in `mobile/` run `npm install`, then
+1. On the computer: `git pull`, then in `mobile/` run `npm install` (app 0.11
+   added the Filesystem + Share plugins — always `npm install` after a pull), then
    `npm run android:init` (first time on this computer — skip if `android/`
    already exists) or `npm run android:sync`.
 2. On the phone: Settings → About phone → tap **Build number** 7 times, then

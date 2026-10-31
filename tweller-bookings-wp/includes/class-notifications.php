@@ -424,6 +424,10 @@ class TwellerFlow2_Notifications {
         if ( $session->total_amount > 0 ) {
             $rows .= self::email_detail_row( 'Total', 'TTD $' . number_format( $session->total_amount, 2 ) );
         }
+        $gift = ( ! empty( $session->id ) && class_exists( 'TwellerFlow2_Gift_Cards' ) ) ? TwellerFlow2_Gift_Cards::for_session( $session->id ) : null;
+        if ( $gift ) {
+            $rows .= self::email_detail_row( 'Gift card applied', '&minus; TTD $' . number_format( (float) $gift['amount'], 2 ) . ' (' . esc_html( $gift['code'] ) . ')' );
+        }
         return self::email_card( 'Your Session', $rows );
     }
 
@@ -482,7 +486,7 @@ class TwellerFlow2_Notifications {
                     " . self::session_details_card( $session, $pkg_name ) . "
 
                     " . self::email_card( 'Securing Your Booking', "
-                        <p style='margin:6px 0; color:" . self::C_TEXT . "; line-height:1.7;'>To officially confirm your session, kindly make a deposit of <strong>TTD $" . number_format( $session->total_amount / 2, 2 ) . "</strong> (50%) by bank transfer. The remaining balance is due on the day of your session.</p>
+                        <p style='margin:6px 0; color:" . self::C_TEXT . "; line-height:1.7;'>To officially confirm your session, kindly make a deposit of <strong>TTD $" . number_format( max( 0, $session->total_amount / 2 - (float) $session->deposit_amount ), 2 ) . "</strong>" . ( (float) $session->deposit_amount > 0 ? " (50%, less the TTD $" . number_format( (float) $session->deposit_amount, 2 ) . " gift card)" : " (50%)" ) . " by bank transfer. The remaining balance is due on the day of your session.</p>
                         <pre style='background:#fff; border:1px solid " . self::C_BORDER . "; padding:16px; border-radius:8px; white-space:pre-wrap; color:" . self::C_TEXT . "; font-size:14px; font-family:" . self::FONT_STACK . ";'>{$banking}</pre>
                         <p style='margin:6px 0; color:" . self::C_TEXT . "; line-height:1.7;'>Once you've made the transfer, simply upload a screenshot of your receipt through your client portal below — we'll verify it and confirm your booking right away. Until then, your date is held for you.</p>
                     " ) . "

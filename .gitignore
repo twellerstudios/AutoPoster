@@ -27,3 +27,5 @@ tweller-flow.backup/
 # modified again — so it can never conflict. Built automatically by the
 # pre-commit hook when the version is bumped.
 !releases/*.zip
+mobile/android/
+mobile/package-lock.json

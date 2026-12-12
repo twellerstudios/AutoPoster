@@ -104,3 +104,17 @@ galleries and orders are all on the website), so a new phone just needs:
 Server requirements: Tweller Bookings WP **3.13.0+** (adds the mobile
 management endpoints: `/automation/overview`, `/automation/session/{code}`,
 `/automation/session/{code}/update`).
+
+## Getting an APK without Android Studio (cloud / any Linux box)
+
+```bash
+scripts/build-apk.sh
+```
+
+Installs JDK 17 + the Android SDK if missing (needs `dl.google.com`), syncs,
+builds a sideloadable debug-signed APK to `dist/tweller-bookings-<version>.apk`
+and prints its versionName/versionCode. `scripts/patch-android.js` stamps
+`versionName` from `package.json` and a strictly increasing `versionCode`
+(minutes since 2024-01-01; override with `VERSION_CODE=n`) on every
+`android:init`/`android:sync`, so the phone shows the real version and updates
+install over the old build. Bump `mobile/package.json` to release a new version.

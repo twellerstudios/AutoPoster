@@ -6,7 +6,8 @@
  *
  * `npx cap add android` generates AndroidManifest.xml from a template, so the
  * permission has to be re-applied after every init/sync. This patches it in
- * place, and is safe to run repeatedly.
+ * place, and is safe to run repeatedly. It also stamps versionName/versionCode
+ * (from package.json) into android/app/build.gradle on every run.
  */
 const fs = require('fs');
 const path = require('path');
@@ -21,6 +22,36 @@ const PERMISSIONS = [
 const FEATURES = [
     { name: 'android.hardware.camera', required: 'false' },
 ];
+
+// ── Version: package.json -> android/app/build.gradle ────────────────
+// `cap add android` writes versionCode 1 / versionName "1.0" into a template
+// build.gradle, which is why an unpatched APK shows "1.0" on the phone.
+// versionName is package.json's version. versionCode must strictly increase
+// for Android to accept an update, so it is minutes since 2024-01-01 UTC
+// (fits an int until the year 6000+), unless VERSION_CODE is set.
+const GRADLE = path.join(__dirname, '..', 'android', 'app', 'build.gradle');
+function patchVersion() {
+    if (!fs.existsSync(GRADLE)) return;
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    const versionName = String(pkg.version || '').trim();
+    if (!versionName) { console.error('[patch-android] package.json has no version.'); process.exit(1); }
+    const versionCode = process.env.VERSION_CODE
+        ? parseInt(process.env.VERSION_CODE, 10)
+        : Math.floor((Date.now() - Date.UTC(2024, 0, 1)) / 60000);
+    if (!(versionCode > 0 && versionCode < 2100000000)) {
+        console.error('[patch-android] invalid versionCode: ' + versionCode); process.exit(1);
+    }
+    let g = fs.readFileSync(GRADLE, 'utf8');
+    const out = g
+        .replace(/versionCode\s+\d+/, 'versionCode ' + versionCode)
+        .replace(/versionName\s+"[^"]*"/, 'versionName "' + versionName + '"');
+    if (!/versionCode \d+/.test(out) || !out.includes('versionName "' + versionName + '"')) {
+        console.error('[patch-android] could not find versionCode/versionName in build.gradle.'); process.exit(1);
+    }
+    fs.writeFileSync(GRADLE, out, 'utf8');
+    console.log('[patch-android] build.gradle -> versionName ' + versionName + ', versionCode ' + versionCode);
+}
+patchVersion();
 
 if (!fs.existsSync(MANIFEST)) {
     console.log('[patch-android] No AndroidManifest.xml yet — run "npm run android:init" first.');

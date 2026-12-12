@@ -72,6 +72,14 @@ class TwellerFlow2_Photo_Automation {
         ));
 
         // Mobile app: delete a session and every file that belongs to it
+        // Mobile app: cancel a booking (keeps the record, frees the slot, removes
+        // the Google Calendar event) — or reinstate it with undo=1.
+        register_rest_route( 'tweller-flow-2/v1', '/automation/session/(?P<code>[a-zA-Z0-9\-]+)/cancel', array(
+            'methods'  => 'POST',
+            'callback' => array( __CLASS__, 'rest_session_cancel' ),
+            'permission_callback' => array( __CLASS__, 'verify_api_key' ),
+        ));
+
         register_rest_route( 'tweller-flow-2/v1', '/automation/session/(?P<code>[a-zA-Z0-9\-]+)/delete', array(
             'methods'  => 'POST',
             'callback' => array( __CLASS__, 'rest_session_delete' ),
@@ -265,7 +273,7 @@ class TwellerFlow2_Photo_Automation {
         $today = current_time( 'Y-m-d' );
         $upcoming = $wpdb->get_results( $wpdb->prepare(
             "SELECT id, tracking_code, client_name, package_type, session_date, session_time, location, current_stage
-             FROM $table WHERE session_date >= %s AND current_stage NOT IN ('delivered')
+             FROM $table WHERE session_date >= %s AND current_stage NOT IN ('delivered','cancelled')
              ORDER BY session_date ASC, session_time ASC LIMIT 5",
             $today
         ));
@@ -274,7 +282,7 @@ class TwellerFlow2_Photo_Automation {
         $attention = array();
         $active = $wpdb->get_results(
             "SELECT id, tracking_code, client_name, package_type, session_date, current_stage, payment_status
-             FROM $table WHERE current_stage != 'delivered' ORDER BY session_date DESC LIMIT 50"
+             FROM $table WHERE current_stage NOT IN ('delivered','cancelled') ORDER BY session_date DESC LIMIT 50"
         );
         foreach ( $active as $s ) {
             $reasons = array();
@@ -491,6 +499,44 @@ class TwellerFlow2_Photo_Automation {
             $changed[] = 'notes';
         }
 
+        // Reschedule. Session::update() fires tweller_flow_2_session_updated
+        // when the date/time really changes, and Google Calendar sync moves
+        // the event from that hook — nothing calendar-specific needed here.
+        $new_date = $request->get_param( 'session_date' );
+        $new_time = $request->get_param( 'session_time' );
+        $rescheduled = false;
+        if ( $new_date !== null || $new_time !== null ) {
+            if ( (string) $session->current_stage === 'cancelled' ) {
+                return new WP_Error( 'cancelled', 'This session is cancelled — reinstate it before rescheduling.', array( 'status' => 409 ) );
+            }
+            if ( $new_date !== null ) {
+                $new_date = sanitize_text_field( $new_date );
+                $d = DateTime::createFromFormat( '!Y-m-d', $new_date );
+                if ( ! $d || $d->format( 'Y-m-d' ) !== $new_date ) {
+                    return new WP_Error( 'bad_date', 'session_date must be YYYY-MM-DD', array( 'status' => 400 ) );
+                }
+                $update['session_date'] = $new_date;
+            }
+            if ( $new_time !== null ) {
+                $new_time = sanitize_text_field( $new_time );
+                if ( $new_time !== '' && ! preg_match( '/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/', $new_time ) ) {
+                    return new WP_Error( 'bad_time', 'session_time must be HH:MM (24h) or empty for all-day', array( 'status' => 400 ) );
+                }
+                $update['session_time'] = $new_time === '' ? '' : substr( $new_time, 0, 5 );
+            }
+            $old_when = self::when_label( $session->session_date, $session->session_time );
+            $new_when = self::when_label(
+                $update['session_date'] ?? $session->session_date,
+                array_key_exists( 'session_time', $update ) ? $update['session_time'] : $session->session_time
+            );
+            if ( $old_when !== $new_when ) {
+                $rescheduled = true;
+                $changed[] = 'rescheduled from ' . $old_when . ' to ' . $new_when;
+            } else {
+                unset( $update['session_date'], $update['session_time'] );
+            }
+        }
+
         if ( empty( $update ) ) {
             return new WP_Error( 'nothing_to_update', 'No editable fields provided', array( 'status' => 400 ) );
         }
@@ -506,7 +552,120 @@ class TwellerFlow2_Photo_Automation {
             do_action( 'tweller_flow_2_payment_updated', $session->id );
         }
 
-        return rest_ensure_response( array( 'ok' => true, 'updated' => array_keys( $update ) ) );
+        $emailed = false;
+        if ( $rescheduled && ! empty( $request->get_param( 'notify' ) ) ) {
+            $emailed = self::email_client_schedule_change( TwellerFlow2_Session::get( $session->id ), 'rescheduled', '' );
+        }
+
+        return rest_ensure_response( array(
+            'ok'       => true,
+            'updated'  => array_keys( $update ),
+            'emailed'  => $emailed,
+            'calendar' => $rescheduled ? self::calendar_status( $session->id ) : null,
+        ) );
+    }
+
+    /**
+     * Cancel a booking from the mobile app — or reinstate it (undo=1).
+     *
+     * Cancelling is not deleting: the row, payments, notes and history stay,
+     * the stage becomes 'cancelled' (the stage it was at is remembered for
+     * reinstating), the time slot opens up on the public booking page, and
+     * the Google Calendar event is removed via the session_updated hook.
+     * Refunds are not touched — handle money separately.
+     */
+    public static function rest_session_cancel( $request ) {
+        $code    = sanitize_text_field( $request['code'] );
+        $session = TwellerFlow2_Session::get_by_code( $code );
+        if ( ! $session ) {
+            return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
+        }
+        $undo   = ! empty( $request->get_param( 'undo' ) );
+        $notify = ! empty( $request->get_param( 'notify' ) );
+        $reason = sanitize_textarea_field( $request->get_param( 'reason' ) ?? '' );
+        $prev_opt = 'tweller_cancelled_prev_stage_' . $session->id;
+        $is_cancelled = ( (string) $session->current_stage === 'cancelled' );
+
+        if ( $undo ) {
+            if ( ! $is_cancelled ) {
+                return new WP_Error( 'not_cancelled', 'This session is not cancelled.', array( 'status' => 409 ) );
+            }
+            $prev = get_option( $prev_opt, '' );
+            $keys = TwellerFlow2_Database::get_stage_keys();
+            if ( ! in_array( $prev, $keys, true ) ) $prev = 'booked';
+            TwellerFlow2_Session::update( $session->id, array( 'current_stage' => $prev ) );
+            delete_option( $prev_opt );
+            TwellerFlow2_Session::record_stage_history( $session->id, $prev, $session->current_stage_index, '[Mobile] Reinstated' );
+            return rest_ensure_response( array(
+                'ok' => true, 'stage' => $prev, 'emailed' => false,
+                'calendar' => self::calendar_status( $session->id ),
+            ) );
+        }
+
+        if ( $is_cancelled ) {
+            return new WP_Error( 'already_cancelled', 'This session is already cancelled.', array( 'status' => 409 ) );
+        }
+
+        update_option( $prev_opt, (string) $session->current_stage, false );
+        TwellerFlow2_Session::update( $session->id, array( 'current_stage' => 'cancelled' ) );
+        TwellerFlow2_Session::record_stage_history(
+            $session->id, 'cancelled', $session->current_stage_index,
+            '[Mobile] Cancelled' . ( $reason !== '' ? ' — ' . $reason : '' )
+        );
+
+        $emailed = $notify ? self::email_client_schedule_change( $session, 'cancelled', $reason ) : false;
+
+        return rest_ensure_response( array(
+            'ok' => true, 'stage' => 'cancelled', 'emailed' => $emailed,
+            'calendar' => self::calendar_status( $session->id ),
+        ) );
+    }
+
+    /** "Sat 14 Mar 2026, 2:00 PM" — for history notes and emails. */
+    private static function when_label( $date, $time ) {
+        if ( empty( $date ) ) return 'no date';
+        $ts = strtotime( $date . ' ' . ( $time ?: '00:00' ) );
+        return $time ? date( 'D j M Y, g:i A', $ts ) : date( 'D j M Y', $ts ) . ' (all day)';
+    }
+
+    /** Last calendar sync result for a session, so the app can say whether Google moved. */
+    private static function calendar_status( $session_id ) {
+        if ( ! class_exists( 'TwellerFlow2_Google_Calendar' ) || ! TwellerFlow2_Google_Calendar::is_ready() ) {
+            return array( 'synced' => false, 'message' => 'Google Calendar is not connected.' );
+        }
+        $has_event = (bool) get_option( TwellerFlow2_Google_Calendar::EVENT_OPT_PREFIX . $session_id, '' );
+        $s = TwellerFlow2_Session::get( $session_id );
+        if ( $s && (string) $s->current_stage === 'cancelled' ) {
+            return array( 'synced' => ! $has_event, 'message' => $has_event ? 'Calendar event could not be removed.' : 'Removed from Google Calendar.' );
+        }
+        return array( 'synced' => $has_event, 'message' => $has_event ? 'Google Calendar updated.' : 'Google Calendar sync failed — it will retry in 5 minutes.' );
+    }
+
+    /** Tell the client their session moved or was cancelled. */
+    private static function email_client_schedule_change( $session, $kind, $reason ) {
+        if ( ! $session || empty( $session->client_email ) || ! class_exists( 'TwellerFlow2_Notifications' ) ) return false;
+        $N = 'TwellerFlow2_Notifications';
+        $name = esc_html( $session->client_name );
+        $why  = $reason !== '' ? "<p style='color:" . $N::C_TEXT . "; line-height:1.7;'>" . nl2br( esc_html( $reason ) ) . '</p>' : '';
+        if ( $kind === 'rescheduled' ) {
+            $packages = get_option( 'tweller_flow_2_packages', array() );
+            $pkg_name = $packages[ $session->package_type ]['name'] ?? ucfirst( (string) $session->package_type );
+            $subject  = 'Your session has been rescheduled';
+            $body = "<h2 style='color:" . $N::C_BLACK . "; font-weight:600;'>Your session has a new date</h2>
+                <p style='color:" . $N::C_TEXT . ";'>Hi {$name},</p>
+                <p style='color:" . $N::C_TEXT . "; line-height:1.7;'>Your photo session has been moved. Here are the updated details:</p>
+                " . $N::session_details_card( $session, $pkg_name ) . "
+                " . $N::email_button_row( $N::get_tracker_url( $session->tracking_code ), 'View My Booking' ) . "
+                <p style='color:" . $N::C_TEXT . ";'>If the new time doesn't work for you, just reply to this email.<br><br>Warm regards,<br><strong>The Tweller Studios Team</strong></p>";
+        } else {
+            $subject = 'Your session has been cancelled';
+            $body = "<h2 style='color:" . $N::C_BLACK . "; font-weight:600;'>Your session has been cancelled</h2>
+                <p style='color:" . $N::C_TEXT . ";'>Hi {$name},</p>
+                <p style='color:" . $N::C_TEXT . "; line-height:1.7;'>Your photo session on <strong>" . esc_html( self::when_label( $session->session_date, $session->session_time ) ) . "</strong> has been cancelled.</p>
+                {$why}
+                <p style='color:" . $N::C_TEXT . ";'>If you have any questions, or would like to book a new date, just reply to this email.<br><br>Warm regards,<br><strong>The Tweller Studios Team</strong></p>";
+        }
+        return (bool) $N::send_email( $session, $subject, $body );
     }
 
     /** Resolve (and cache) the public booking page URL. */
@@ -741,7 +900,7 @@ class TwellerFlow2_Photo_Automation {
         } else {
             // Return all non-delivered sessions
             $sessions = $wpdb->get_results(
-                "SELECT $cols FROM $table WHERE current_stage != 'delivered'
+                "SELECT $cols FROM $table WHERE current_stage NOT IN ('delivered','cancelled')
                  ORDER BY session_date DESC LIMIT 50"
             );
         }

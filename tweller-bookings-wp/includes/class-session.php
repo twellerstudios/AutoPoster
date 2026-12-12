@@ -551,7 +551,7 @@ class TwellerFlow2_Session {
     public static function count_active() {
         global $wpdb;
         $table = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
-        return (int) $wpdb->get_var( "SELECT COUNT(*) FROM $table WHERE current_stage != 'delivered'" );
+        return (int) $wpdb->get_var( "SELECT COUNT(*) FROM $table WHERE current_stage NOT IN ('delivered','cancelled')" );
     }
 
     public static function get_stage_counts() {

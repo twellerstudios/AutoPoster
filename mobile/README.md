@@ -7,13 +7,15 @@ orders.
 
 ## What it does
 
-- **Home** — pipeline dashboard: tappable stat tiles (jump straight to the
+- **Home** — **Up next** first, then the pipeline dashboard: tappable stat tiles (jump straight to the
   filtered client list), needs-your-attention, upcoming shoots, print orders,
   **＋ New booking**, and **Share booking link** (send the booking page to a
   client via any app).
 - **Clients** — every session, cache-first (opens instantly, refreshes in the
   background), searchable, filterable by stage, ＋ New booking.
-- **Session detail** — hero card, tap-to-call/email contact info, payment
+- **Session detail** — tapping a client anywhere opens their account, at the
+  section you came from (Ready to post → Posting, Up next → Booking, a receipt to
+  verify → Payment). Hero card, shoot code with **Copy** (or tap the code pill), tap-to-call/email contact info, payment
   summary with mark-as-paid, culling status with the client's picks, delivery
   gallery, full stage timeline, stage control, notes — and delete (removes the
   session, proofs and gallery from the website, double-confirmed).
@@ -28,8 +30,10 @@ orders.
 - **Manage gallery** — see every delivered photo in-app before the client
   does, set the cover photo, tap to place its focal point, and delete photos
   (singly or in a batch).
-- **Post or save photos** — from any delivered gallery (or Home → **Ready to
-  post**): tap photos, then **Share** to Instagram / Facebook / WhatsApp at full
+- **Posting permission** — every account shows what the client agreed to at
+  booking (OK to post / up to 5 with how many are left / do not post), also as a
+  pill in the header, with **Choose photos to post or save** right there.
+- **Post or save photos** — from a client's Posting permission card: tap photos, then **Share** to Instagram / Facebook / WhatsApp at full
   quality, or **Save to phone** (Pictures/Tweller Studios/<client>, shows in
   Google Photos). Follows each client's sharing choice from booking: "do not
   post" blocks sharing, "up to 5" is counted across every post, already-posted

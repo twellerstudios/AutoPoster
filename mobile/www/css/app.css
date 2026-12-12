@@ -805,3 +805,10 @@ a { color: var(--gold-deep); text-decoration: none; }
     word-break: break-all;
     text-align: right;
 }
+
+/* Opening an account at a section (Home → Ready to post / Up next):
+   clear the sticky top bar, and flash the card you landed on. */
+.wrap > .card { scroll-margin-top: calc(72px + var(--safe-top, 0px)); }
+@keyframes card-flash { 0% { box-shadow: 0 0 0 3px var(--gold); } 100% { box-shadow: var(--shadow); } }
+.card--flash { animation: card-flash 1.6s ease-out; }
+.hero-code, .hero-post { cursor: pointer; }

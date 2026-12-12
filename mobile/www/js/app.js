@@ -121,6 +121,25 @@
         clearTimeout(t._h);
         t._h = setTimeout(function () { t.style.display = 'none'; }, ms || 3200);
     }
+    // Copy to the clipboard; falls back to a hidden textarea where the
+    // async Clipboard API isn't allowed.
+    function copyText(text, okMsg) {
+        function fallback() {
+            var ta = document.createElement('textarea');
+            ta.value = text; ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) {}
+            ta.remove();
+            if (ok) toast(okMsg || 'Copied.'); else prompt('Copy this:', text);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { toast(okMsg || 'Copied.'); }, fallback);
+        } else {
+            fallback();
+        }
+    }
     function fmtMB(bytes) {
         return (bytes / 1048576).toFixed(1) + ' MB';
     }
@@ -327,6 +346,27 @@
         qa.querySelector('#qa-share').addEventListener('click', shareBookingLink);
         wrap.appendChild(qa);
 
+        // Up next — first, so today's shoots are the first thing on screen
+        var up = el('<div class="card"><div class="card__title">Up next</div></div>');
+        if ((data.upcoming || []).length) {
+            data.upcoming.forEach(function (s) {
+                var when = fmtDateShort(s.session_date) + (s.session_time ? ' · ' + fmtClock(s.session_time) : '');
+                var row = el(
+                    '<div class="row">' +
+                        '<span class="avatar avatar--sm">' + esc(initials(s.client_name)) + '</span>' +
+                        '<span class="row__body"><div class="row__name">' + esc(s.client_name) + '</div>' +
+                        '<div class="row__meta">' + esc(when) + (s.location ? ' · ' + esc(s.location) : '') + '</div></span>' +
+                        '<span class="row__end">' + stagePill(s.current_stage) + '</span>' +
+                    '</div>'
+                );
+                row.addEventListener('click', function () { openSession(s.tracking_code, 'booking'); });
+                up.appendChild(row);
+            });
+        } else {
+            up.appendChild(el('<p class="empty">No upcoming shoots on the calendar.</p>'));
+        }
+        wrap.appendChild(up);
+
         var counts = data.stage_counts || {};
         function sum(keys) {
             return keys.reduce(function (a, k) { return a + (counts[k] || 0); }, 0);
@@ -360,7 +400,9 @@
                         '<span class="row__chev">' + ICONS.chev + '</span>' +
                     '</div>'
                 );
-                row.addEventListener('click', function () { openSession(s.tracking_code); });
+                var reasons = (s.reasons || []).join(' ');
+                var focus = /receipt/i.test(reasons) ? 'pay' : (/selection|choosing/i.test(reasons) ? 'culling' : '');
+                row.addEventListener('click', function () { openSession(s.tracking_code, focus); });
                 att.appendChild(row);
             });
             wrap.appendChild(att);
@@ -379,34 +421,14 @@
                         '<span class="row__chev">' + ICONS.chev + '</span>' +
                     '</div>'
                 );
-                row.addEventListener('click', function () {
-                    push(function () { renderSocialPicks(g.tracking_code, g.client_name); });
-                });
+                // Always the client's account first, opened at "Posting" —
+                // the photo picker is one tap further, from there.
+                row.addEventListener('click', function () { openSession(g.tracking_code, 'post'); });
                 rp.appendChild(row);
             });
             wrap.appendChild(rp);
         }
 
-        // Up next
-        var up = el('<div class="card"><div class="card__title">Up next</div></div>');
-        if ((data.upcoming || []).length) {
-            data.upcoming.forEach(function (s) {
-                var when = fmtDateShort(s.session_date) + (s.session_time ? ' · ' + fmtClock(s.session_time) : '');
-                var row = el(
-                    '<div class="row">' +
-                        '<span class="avatar avatar--sm">' + esc(initials(s.client_name)) + '</span>' +
-                        '<span class="row__body"><div class="row__name">' + esc(s.client_name) + '</div>' +
-                        '<div class="row__meta">' + esc(when) + (s.location ? ' · ' + esc(s.location) : '') + '</div></span>' +
-                        '<span class="row__end">' + stagePill(s.current_stage) + '</span>' +
-                    '</div>'
-                );
-                row.addEventListener('click', function () { openSession(s.tracking_code); });
-                up.appendChild(row);
-            });
-        } else {
-            up.appendChild(el('<p class="empty">No upcoming shoots on the calendar.</p>'));
-        }
-        wrap.appendChild(up);
 
         var all = el('<button class="btn btn--ghost">View all clients</button>');
         all.addEventListener('click', function () { renderRoot('clients'); });
@@ -584,17 +606,34 @@
     //  SESSION DETAIL
     // ═════════════════════════════════════════════════════════════
 
-    function openSession(code) {
-        push(function () { renderSession(code); });
+    // focus: which section of the account to scroll to — 'booking', 'post',
+    // 'pay', 'culling', 'gallery' — so every way into a client lands on
+    // their account, at the part you came for.
+    function openSession(code, focus) {
+        push(function () { renderSession(code, focus); });
     }
 
-    async function renderSession(code) {
+    function focusSection(focus) {
+        if (!focus) return;
+        // After push() has reset the scroll position.
+        setTimeout(function () {
+            var sec = document.getElementById('sec-' + focus);
+            if (!sec) return;
+            sec.scrollIntoView({ block: 'start' });
+            sec.classList.remove('card--flash');
+            void sec.offsetWidth;
+            sec.classList.add('card--flash');
+        }, 30);
+    }
+
+    async function renderSession(code, focus) {
         var myScreen = currentScreen();
 
         // Cache-first: show the last snapshot instantly, refresh behind
         var cached = TwellerApi.cachedSessionDetail(code);
         if (cached && cached.data) {
             paintSession(cached.data, code);
+            focusSection(focus);
         } else {
             view.innerHTML = '';
             view.appendChild(topbar('Session'));
@@ -604,7 +643,13 @@
         try {
             var d = await TwellerApi.fetchSessionDetail(code);
             // Only repaint if this screen is still the one on top
-            if (currentScreen() === myScreen) paintSession(d, code);
+            if (currentScreen() === myScreen) {
+                var y = window.scrollY;
+                paintSession(d, code);
+                // Keep the reader where they are on a background refresh;
+                // only jump when nothing was painted before.
+                if (cached && cached.data) window.scrollTo(0, y); else focusSection(focus);
+            }
         } catch (e) {
             if (!cached && currentScreen() === myScreen) {
                 view.innerHTML = '';
@@ -633,10 +678,16 @@
                 '<div class="hero__pills">' +
                     '<span class="pill pill--stage"><span class="pill__dot"></span>' + esc(stageMeta(s.current_stage).label) + '</span>' +
                     '<span class="pill pill--onblack">' + esc(payMeta(s.payment_status).label) + '</span>' +
-                    '<span class="pill pill--onblack">' + esc(s.tracking_code) + '</span>' +
+                    '<span class="pill pill--onblack hero-code">' + esc(s.tracking_code) + '</span>' +
+                    (d.social ? '<span class="pill pill--onblack hero-post">' + esc(postShort(d.social)) + '</span>' : '') +
                 '</div>' +
             '</div>'
         ));
+        wrap.querySelector('.hero-code').addEventListener('click', function () {
+            copyText(s.tracking_code, 'Shoot code copied.');
+        });
+        var heroPost = wrap.querySelector('.hero-post');
+        if (heroPost) heroPost.addEventListener('click', function () { focusSection('post'); });
 
         // Primary actions
         var actions = el(
@@ -675,6 +726,18 @@
             );
             return r;
         }
+        var codeRow = el(
+            '<div class="info">' +
+                '<span class="info__icon">' + ICONS.link + '</span>' +
+                '<span style="flex:1; min-width:0;"><div class="info__label">Shoot code</div>' +
+                '<div class="info__value" style="word-break:break-all;">' + esc(s.tracking_code) + '</div></span>' +
+                '<button class="btn btn--ghost btn--sm" style="flex-shrink:0;">Copy</button>' +
+            '</div>'
+        );
+        codeRow.querySelector('button').addEventListener('click', function () {
+            copyText(s.tracking_code, 'Shoot code copied.');
+        });
+        contact.appendChild(codeRow);
         [
             infoRow(ICONS.cal, 'Date & time', when),
             infoRow(ICONS.pin, 'Location', s.location),
@@ -685,6 +748,7 @@
         wrap.appendChild(contact);
 
         wrap.appendChild(buildScheduleCard(s, code));
+        wrap.appendChild(buildPostingCard(d, code));
 
         // Payment — figures come from the server so the app never recomputes.
         var payInfo = d.payment || {
@@ -693,7 +757,7 @@
             balance: Math.max(0, (s.total_amount || 0) - (s.deposit_amount || 0))
         };
         var pay = el(
-            '<div class="card"><div class="card__title">Payment</div>' +
+            '<div class="card" id="sec-pay"><div class="card__title">Payment</div>' +
                 '<div class="kv"><span class="kv__k">Package total</span><span class="kv__v kv__v--big">' + esc(money(payInfo.total)) + '</span></div>' +
                 '<div class="kv"><span class="kv__k">Received</span><span class="kv__v">' + esc(money(payInfo.deposit)) + '</span></div>' +
                 '<div class="kv"><span class="kv__k">Balance due</span><span class="kv__v">' + (payInfo.balance > 0 ? esc(money(payInfo.balance)) : 'Paid in full') + '</span></div>' +
@@ -789,7 +853,7 @@
         wrap.appendChild(pay);
 
         // Culling status
-        var cul = el('<div class="card"><div class="card__title">Photo selection (culling)</div></div>');
+        var cul = el('<div class="card" id="sec-culling"><div class="card__title">Photo selection (culling)</div></div>');
         if (d.culling && d.culling.enabled) {
             cul.appendChild(el(
                 '<div class="kv"><span class="kv__k">Proofs online</span><span class="kv__v">' + (d.culling.proof_count || 0) + '</span></div>'
@@ -841,7 +905,7 @@
         wrap.appendChild(cul);
 
         // Gallery status
-        var gal = el('<div class="card"><div class="card__title">Delivery gallery</div></div>');
+        var gal = el('<div class="card" id="sec-gallery"><div class="card__title">Delivery gallery</div></div>');
         if (d.gallery && d.gallery.photo_count > 0) {
             gal.appendChild(el(
                 '<div class="kv"><span class="kv__k">Photos</span><span class="kv__v">' + d.gallery.photo_count + '</span></div>' +
@@ -856,15 +920,6 @@
             });
             gal.appendChild(manageBtn);
 
-            var postBtn = el('<button class="btn btn--sm btn--dark" style="margin-top:8px;">📣 Post or save photos</button>');
-            postBtn.addEventListener('click', function () {
-                push(function () { renderSocialPicks(code, s.client_name); });
-            });
-            if (d.social && d.social.label) {
-                var tone = d.social.limit === 0 ? 'pill--red' : (d.social.limit === null ? 'pill--green' : 'pill--gold');
-                gal.appendChild(el('<div style="margin-top:12px;"><span class="pill ' + tone + '"><span class="pill__dot"></span>' + esc(d.social.label) + '</span></div>'));
-            }
-            gal.appendChild(postBtn);
 
             var labBtn = el('<button class="btn btn--ghost btn--sm" style="margin-top:8px;">🖨 Send album to print lab</button>');
             labBtn.addEventListener('click', function () {
@@ -976,6 +1031,52 @@
         view.appendChild(screen);
     }
 
+    // ── Posting permission ───────────────────────────────────────
+    // What the client agreed to at booking, shown on every account, with
+    // the photo picker (share to social / save to phone) one tap away.
+    function postShort(social) {
+        if (!social) return '';
+        if (social.limit === 0) return 'Do not post';
+        if (social.limit === null) return 'OK to post';
+        return 'OK to post · ' + social.remaining + ' of ' + social.limit + ' left';
+    }
+
+    function buildPostingCard(d, code) {
+        var s = d.session;
+        var social = d.social;
+        var card = el('<div class="card" id="sec-post"><div class="card__title">Posting permission</div></div>');
+        if (!social) {
+            card.appendChild(el('<p class="hint" style="margin-top:0;">The website didn\'t send this client\'s posting choice — update the Tweller Bookings plugin.</p>'));
+            return card;
+        }
+        var tone = social.limit === 0 ? 'pill--red' : (social.limit === null ? 'pill--green' : 'pill--gold');
+        card.appendChild(el('<div><span class="pill ' + tone + '"><span class="pill__dot"></span>' + esc(social.label || postShort(social)) + '</span></div>'));
+
+        var posted = (social.posted || []).length;
+        var detail;
+        if (social.limit === 0) {
+            detail = 'Don\'t share these photos anywhere. You can still save them to the phone.';
+        } else if (social.limit === null) {
+            detail = posted ? posted + ' photo' + (posted === 1 ? '' : 's') + ' posted so far.' : 'Nothing posted yet.';
+        } else {
+            detail = posted + ' of ' + social.limit + ' posted · <strong>' + social.remaining + ' left</strong>.';
+        }
+        card.appendChild(el('<p class="hint">' + detail + '</p>'));
+
+        var count = d.gallery && d.gallery.photo_count ? d.gallery.photo_count : 0;
+        if (count > 0) {
+            var label = social.limit === 0 ? 'Choose photos to save to phone' : 'Choose photos to post or save';
+            var btn = el('<button class="btn btn--dark btn--sm">' + ICONS.gallery + ' ' + label + ' (' + count + ')</button>');
+            btn.addEventListener('click', function () {
+                push(function () { renderSocialPicks(code, s.client_name); });
+            });
+            card.appendChild(btn);
+        } else {
+            card.appendChild(el('<p class="hint" style="margin-bottom:0;">You can pick photos once the gallery is uploaded.</p>'));
+        }
+        return card;
+    }
+
     // ── Reschedule / cancel ──────────────────────────────────────
     // The server moves (or removes) the Google Calendar event itself; the
     // reply says whether that worked, and that is what the toast reports.
@@ -985,7 +1086,7 @@
 
     function buildScheduleCard(s, code) {
         var hasEmail = !!s.client_email;
-        var card = el('<div class="card"><div class="card__title">Booking</div></div>');
+        var card = el('<div class="card" id="sec-booking"><div class="card__title">Booking</div></div>');
 
         if (s.current_stage === 'cancelled') {
             card.appendChild(el('<p class="hint" style="margin-top:0;">This session is cancelled. Its time slot is open again and it is off your Google Calendar.</p>'));

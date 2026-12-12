@@ -62,6 +62,17 @@ class TwellerFlow2_Tracker_Shortcode {
             if ( ! $session ) {
                 self::render_not_found( $code );
             } else {
+                // Browser half of Schedule / Purchase (Meta pixel), with the
+                // same event IDs the server sent — fired once per browser.
+                if ( class_exists( 'TwellerFlow2_Meta_Events' ) ) {
+                    $tf2_px = TwellerFlow2_Meta_Events::tracker_events( $session );
+                    // Printed inline (not wp_add_inline_script) so it is in
+                    // the page whatever order the theme renders content and
+                    // scripts in; tracker.js reads it on window load.
+                    if ( $tf2_px ) {
+                        echo '<script>window.twellerFlow2TrackerPixel = ' . wp_json_encode( $tf2_px ) . ';</script>';
+                    }
+                }
                 // Print store rides along with the delivered gallery
                 if ( class_exists( 'TwellerFlow2_Prints' )
                     && in_array( $session->current_stage, array( 'uploaded', 'delivered' ), true ) ) {
@@ -275,22 +286,26 @@ class TwellerFlow2_Tracker_Shortcode {
                     </div>
                     
                     <?php if ( $idx === 0 && $session->current_stage === 'booked' && $session->payment_status === 'pending' ) : ?>
-                        <?php self::render_wipay_card( $session, (float) $session->total_amount - (float) $session->deposit_amount, true ); ?>
-                        <div class="tf2-tracker__receipt">
+                        <?php $tf2_due = max( 0, (float) $session->total_amount - (float) $session->deposit_amount ); ?>
+                        <?php if ( class_exists( 'TwellerFlow2_Invoice' ) ) echo TwellerFlow2_Invoice::render( $session ); // phpcs:ignore ?>
+                        <?php self::render_wipay_card( $session, $tf2_due, true ); ?>
+                        <div class="tf2-tracker__receipt tf2-tracker__receipt--bank">
                             <div class="tf2-tracker__receipt-header">
-                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--tf2-gold)" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-                                <h3>Make payment to confirm booking</h3>
+                                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#C9A84C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/></svg>
+                                <h3>Bank transfer details</h3>
                             </div>
-                            <?php $banking_info = get_option('tweller_flow_2_banking', ''); ?>
-                            <?php if ( ! empty($banking_info) ) : ?>
-                                <div class="tf2-tracker__banking-info">
-                                    <?php echo wpautop( esc_html( $banking_info ) ); ?>
-                                </div>
+                            <?php if ( class_exists( 'TwellerFlow2_Invoice' ) ) : ?>
+                                <p class="tf2-tracker__receipt-desc">Send <strong><?php echo esc_html( TwellerFlow2_Invoice::money( $tf2_due ) ); ?></strong> to the account below. Use the copy button beside any line to paste it into your banking app.</p>
+                                <?php echo TwellerFlow2_Invoice::render_bank( $tf2_due ); // phpcs:ignore ?>
+                            <?php else : ?>
+                                <?php $banking_info = get_option('tweller_flow_2_banking', ''); ?>
+                                <?php if ( ! empty($banking_info) ) : ?>
+                                    <div class="tf2-tracker__banking-info"><?php echo wpautop( esc_html( $banking_info ) ); ?></div>
+                                <?php endif; ?>
+                                <p class="tf2-tracker__receipt-desc">Please transfer <strong>TTD <?php echo number_format( $tf2_due, 2 ); ?></strong> and upload the receipt screenshot below to verify your booking.</p>
                             <?php endif; ?>
-                            <?php if ( (float) $session->deposit_amount > 0 ) : ?>
-                                <p class="tf2-tracker__receipt-desc">TTD <?php echo number_format( (float) $session->deposit_amount, 2 ); ?> is already covered by your gift card.</p>
-                            <?php endif; ?>
-                            <p class="tf2-tracker__receipt-desc">Please transfer <strong>TTD <?php echo number_format( (float) $session->total_amount - (float) $session->deposit_amount, 2 ); ?></strong> and upload the receipt screenshot below to verify your booking.</p>
+                            <h4 class="tf2-tracker__receipt-sub">Upload your receipt</h4>
+                            <p class="tf2-tracker__receipt-desc">Once you've sent the transfer, upload a screenshot of the receipt and we'll confirm your booking.</p>
                             <form id="tf2-receipt-form" class="tf2-tracker__receipt-form">
                                 <input type="hidden" id="tf2-receipt-code" value="<?php echo esc_attr( $session->tracking_code ); ?>">
                                 
@@ -317,6 +332,7 @@ class TwellerFlow2_Tracker_Shortcode {
                             <div id="tf2-receipt-status" class="tf2-tracker__receipt-status" style="display:none;"></div>
                         </div>
                     <?php elseif ( $idx === 0 && $session->current_stage === 'booked' && $session->payment_status === 'verifying' ) : ?>
+                        <?php if ( class_exists( 'TwellerFlow2_Invoice' ) ) echo TwellerFlow2_Invoice::render( $session ); // phpcs:ignore ?>
                         <div class="tf2-tracker__receipt tf2-tracker__receipt--verifying">
                             <div class="tf2-tracker__receipt-header">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
@@ -448,13 +464,7 @@ class TwellerFlow2_Tracker_Shortcode {
                         <div class="tf2-gallery__toolbar-inner">
                             <span class="tf2-gallery__toolbar-name" id="tf2-gallery-toolbar-name"><?php echo esc_html( strtoupper( $session->client_name ) ); ?></span>
 
-                            <!--
-                                View strip: the All / Liked tablist, plus the slideshow
-                                control. The slideshow sits in the same pill as the tabs so
-                                it reads as one strip, but deliberately OUTSIDE the
-                                role="tablist" — it is an action, not a view, and a non-tab
-                                child would corrupt the "tab 2 of 3" the screen reader counts.
-                            -->
+                            <!-- View strip: the All / Liked tablist. The slideshow is the first action button. -->
                             <div class="tf2-gallery__tabstrip">
                                 <div class="tf2-gallery__tabs" id="tf2-gallery-tabs" role="tablist" aria-label="Gallery view">
                                     <button type="button" class="tf2-gtab tf2-gtab--active" id="tf2-tab-all" data-view="all" role="tab" aria-selected="true" aria-controls="tf2-gallery-grid">All Photos</button>
@@ -464,42 +474,20 @@ class TwellerFlow2_Tracker_Shortcode {
                                         <span class="tf2-gtab__count" id="tf2-liked-count">0</span>
                                     </button>
                                 </div>
-
-                                <span class="tf2-tabstrip__sep" aria-hidden="true"></span>
-
-                                <div class="tf2-ssmenu" id="tf2-ssmenu">
-                                    <button type="button" class="tf2-gtab tf2-ssmenu__btn" id="tf2-gallery-slideshow" title="Play slideshow" aria-label="Slideshow" aria-haspopup="menu" aria-expanded="false" aria-controls="tf2-ssmenu-list">
-                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                                        <span>Slideshow</span>
-                                        <svg class="tf2-ssmenu__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true" focusable="false"><polyline points="6 9 12 15 18 9"/></svg>
-                                    </button>
-                                    <div class="tf2-ssmenu__list" id="tf2-ssmenu-list" role="menu" aria-labelledby="tf2-gallery-slideshow" hidden>
-                                        <button type="button" role="menuitem" class="tf2-ssmenu__item" data-scope="all">
-                                            <span>All photos</span>
-                                            <span class="tf2-gtab__count" id="tf2-ss-all-count">0</span>
-                                        </button>
-                                        <button type="button" role="menuitem" class="tf2-ssmenu__item" data-scope="liked">
-                                            <span>Liked only</span>
-                                            <span class="tf2-gtab__count" id="tf2-ss-liked-count">0</span>
-                                        </button>
-                                    </div>
-                                </div>
                             </div>
 
                             <!--
+                                Order: Slideshow, Download All, Download Liked, Order Prints.
                                 Download Liked is ALWAYS rendered — disabled until something
                                 is liked — so the first like never reflows the row and pushes
                                 Order Prints sideways.
                             -->
                             <div class="tf2-gallery__actions" id="tf2-gallery-actions">
-                                <button id="tf2-prints-open" class="tf2-gbtn tf2-gbtn--primary" type="button" title="Order Prints" style="display:none;">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
-                                    <span class="tf2-gbtn__label">Order Prints</span>
-                                    <span class="tf2-prints-badge" id="tf2-prints-count" style="display:none;">0</span>
-                                </button>
-                                <button id="tf2-printsel-enter" class="tf2-gbtn" type="button" title="Select photos to print" style="display:none;">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-                                    <span class="tf2-gbtn__label">Select to Print</span>
+                                <!-- The slideshow leads: it is the way most people first enjoy their album. -->
+                                <button type="button" id="tf2-gallery-slideshow" class="tf2-gbtn tf2-gbtn--show" title="Play your photos as a slideshow">
+                                    <span class="tf2-gbtn__play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><polygon points="7 4 20 12 7 20 7 4"/></svg></span>
+                                    <span class="tf2-gbtn__label" id="tf2-ss-label">Play slideshow</span>
+                                    <span class="tf2-gbtn__count" id="tf2-ss-count">0</span>
                                 </button>
                                 <a id="tf2-gallery-download-all" class="tf2-gbtn" href="#" title="Download all photos">
                                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -510,6 +498,15 @@ class TwellerFlow2_Tracker_Shortcode {
                                     <span class="tf2-gbtn__label">Download Liked</span>
                                     <span class="tf2-gbtn__count" id="tf2-download-liked-count">0</span>
                                 </a>
+                                <button id="tf2-prints-open" class="tf2-gbtn tf2-gbtn--primary" type="button" title="Order Prints" style="display:none;">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                                    <span class="tf2-gbtn__label">Order Prints</span>
+                                    <span class="tf2-prints-badge" id="tf2-prints-count" style="display:none;">0</span>
+                                </button>
+                                <button id="tf2-printsel-enter" class="tf2-gbtn" type="button" title="Select photos to print" style="display:none;">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                                    <span class="tf2-gbtn__label">Select to Print</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -548,6 +545,24 @@ class TwellerFlow2_Tracker_Shortcode {
                         <button type="button" class="tf2-slideshow__pause" id="tf2-ss-pause" title="Pause">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
                         </button>
+                    </div>
+
+                    <!-- A gentle invitation to play the slideshow, shown when the album first opens -->
+                    <div class="tf2-ssprompt" id="tf2-ssprompt" role="dialog" aria-labelledby="tf2-ssprompt-t" aria-describedby="tf2-ssprompt-d" hidden>
+                        <button type="button" class="tf2-ssprompt__x" id="tf2-ssprompt-x" aria-label="Close">&times;</button>
+                        <div class="tf2-ssprompt__art" id="tf2-ssprompt-art" aria-hidden="true"></div>
+                        <div class="tf2-ssprompt__body">
+                            <p class="tf2-ssprompt__kicker">Your gallery is ready</p>
+                            <h3 class="tf2-ssprompt__title" id="tf2-ssprompt-t">Watch it as a slideshow</h3>
+                            <p class="tf2-ssprompt__text" id="tf2-ssprompt-d">Sit back while your photos play on their own, full screen.</p>
+                            <div class="tf2-ssprompt__btns">
+                                <button type="button" class="tf2-gbtn tf2-gbtn--show" id="tf2-ssprompt-play">
+                                    <span class="tf2-gbtn__play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor" focusable="false"><polygon points="7 4 20 12 7 20 7 4"/></svg></span>
+                                    <span class="tf2-gbtn__label">Play slideshow</span>
+                                </button>
+                                <button type="button" class="tf2-ssprompt__later" id="tf2-ssprompt-later">Not now</button>
+                            </div>
+                        </div>
                     </div>
 
                     <!--
@@ -615,6 +630,8 @@ class TwellerFlow2_Tracker_Shortcode {
                     </div>
                 </div>
             <?php endif; ?>
+
+            <?php if ( class_exists( 'TwellerFlow2_Referrals' ) ) echo TwellerFlow2_Referrals::portal_card( $session ); // phpcs:ignore ?>
 
             <div class="tf2-tracker__footer">
                 <p class="tf2-tracker__code">Shoot Code: <strong><?php echo esc_html( $session->tracking_code ); ?></strong></p>

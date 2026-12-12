@@ -102,7 +102,7 @@ class TwellerFlow2_WiPay {
         $type = sanitize_text_field( (string) $request->get_param( 'type' ) );
         $ref  = sanitize_text_field( (string) $request->get_param( 'ref' ) );
 
-        if ( ! in_array( $type, array( 'booking', 'print', 'giftcard' ), true ) || $ref === '' ) {
+        if ( ! in_array( $type, array( 'booking', 'print', 'giftcard', 'extras' ), true ) || $ref === '' ) {
             self::redirect_with( home_url( '/' ), array( 'payment' => 'error', 'pmsg' => 'Invalid payment link.' ) );
         }
 
@@ -129,6 +129,14 @@ class TwellerFlow2_WiPay {
                 $session->client_email,
                 isset( $session->client_phone ) ? $session->client_phone : ''
             );
+        } elseif ( $type === 'extras' ) {
+            // Extra photos chosen in the culling portal (Tweller Studio pricing).
+            $ex = class_exists( 'TwellerFlow2_Studio' ) ? TwellerFlow2_Studio::wipay_details( $ref ) : new WP_Error( 'off', 'Extra photos are not available.' );
+            if ( is_wp_error( $ex ) ) {
+                self::redirect_with( self::entity_url( 'extras', $ref ), array( 'payment' => 'error', 'pmsg' => $ex->get_error_message() ) );
+            }
+            $amount   = (float) $ex['amount'];
+            $customer = self::customer_fields( $ex['name'], $ex['email'], $ex['phone'] );
         } elseif ( $type === 'giftcard' ) {
             $gc = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::wipay_details( $ref ) : new WP_Error( 'off', 'Gift cards are not available.' );
             if ( is_wp_error( $gc ) ) {
@@ -364,6 +372,9 @@ class TwellerFlow2_WiPay {
 
     /** The public page a customer should land back on for an entity. */
     private static function entity_url( $type, $ref ) {
+        if ( $type === 'extras' ) {
+            return ( $ref !== '' && class_exists( 'TwellerFlow2_Culling' ) ) ? TwellerFlow2_Culling::get_culling_page_url( $ref ) : home_url( '/' );
+        }
         if ( $type === 'giftcard' ) {
             $card = ( $ref !== '' && class_exists( 'TwellerFlow2_Gift_Cards' ) ) ? TwellerFlow2_Gift_Cards::get_by_ref( $ref ) : null;
             return $card ? TwellerFlow2_Gift_Cards::view_url( $card ) : ( class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::page_url() : home_url( '/' ) );

@@ -47,6 +47,9 @@
                             <label>Old price (strikethrough, 0 = none)
                                 <input type="number" step="0.01" min="0" name="pk[<?php echo esc_attr( $key ); ?>][old_price]" value="<?php echo esc_attr( $pkg['old_price'] ?? 0 ); ?>">
                             </label>
+                            <label>Badge (e.g. Top Booked, Best Value — blank = none)
+                                <input type="text" maxlength="30" name="pk[<?php echo esc_attr( $key ); ?>][badge]" value="<?php echo esc_attr( $pkg['badge'] ?? '' ); ?>">
+                            </label>
                             <label>Duration (minutes)
                                 <input type="number" min="5" name="pk[<?php echo esc_attr( $key ); ?>][duration]" value="<?php echo esc_attr( $pkg['duration'] ?? 60 ); ?>">
                             </label>
@@ -55,6 +58,13 @@
                             </label>
                             <label>Max people
                                 <input type="number" min="1" name="pk[<?php echo esc_attr( $key ); ?>][members]" value="<?php echo esc_attr( $pkg['members'] ?? 1 ); ?>">
+                            </label>
+                            <?php $tf2_bundle_default = TwellerFlow2_Studio::default_bundles()[ $key ] ?? 0; ?>
+                            <label>Extra photo price (TTD, each)
+                                <input type="number" step="0.01" min="0" name="pk[<?php echo esc_attr( $key ); ?>][extra_price]" value="<?php echo esc_attr( $pkg['extra_price'] ?? TwellerFlow2_Studio::DEFAULT_EXTRA_PRICE ); ?>">
+                            </label>
+                            <label>"Every photo" price (TTD, 0 = not offered)
+                                <input type="number" step="0.01" min="0" name="pk[<?php echo esc_attr( $key ); ?>][all_photos_price]" value="<?php echo esc_attr( $pkg['all_photos_price'] ?? $tf2_bundle_default ); ?>">
                             </label>
                         </div>
                         <label class="tf2-off-features">Features shown on the card (one per line)
@@ -246,9 +256,12 @@
                         '<label>Name<input type="text" name="pk[' + id + '][name]" value="" required></label>' +
                         '<label>Price (TTD)<input type="number" step="0.01" min="0" name="pk[' + id + '][price]" value="0"></label>' +
                         '<label>Old price (strikethrough, 0 = none)<input type="number" step="0.01" min="0" name="pk[' + id + '][old_price]" value="0"></label>' +
+                        '<label>Badge (e.g. Top Booked, Best Value — blank = none)<input type="text" maxlength="30" name="pk[' + id + '][badge]" value=""></label>' +
                         '<label>Duration (minutes)<input type="number" min="5" name="pk[' + id + '][duration]" value="60"></label>' +
                         '<label>Edited images (999 = unlimited)<input type="number" min="0" name="pk[' + id + '][images]" value="10"></label>' +
                         '<label>Max people<input type="number" min="1" name="pk[' + id + '][members]" value="4"></label>' +
+                        '<label>Extra photo price (TTD, each)<input type="number" step="0.01" min="0" name="pk[' + id + '][extra_price]" value="50"></label>' +
+                        '<label>"Every photo" price (TTD, 0 = not offered)<input type="number" step="0.01" min="0" name="pk[' + id + '][all_photos_price]" value="0"></label>' +
                     '</div>' +
                     '<label class="tf2-off-features">Features shown on the card (one per line)' +
                         '<textarea name="pk[' + id + '][features]" rows="4"></textarea>' +

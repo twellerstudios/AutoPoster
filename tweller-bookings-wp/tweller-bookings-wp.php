@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Tweller Bookings WP
  * Plugin URI: https://twellerstudios.com
- * Description: Photography session workflow — booking, pipeline tracking, client proof uploads, photo selection portal, gallery delivery, and WiPay payment integration.
- * Version: 3.59.0
+ * Description: Photography session workflow — booking, pipeline tracking, studio tether API (Tweller Studio), client photo selection with extra-photo sales, gallery delivery, and WiPay payment integration.
+ * Version: 3.77.0
  * Author: Tweller Studios
  * Author URI: https://twellerstudios.com
  * License: GPL v2 or later
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'TWELLER_FLOW_2_VERSION', '3.59.0' );
+define( 'TWELLER_FLOW_2_VERSION', '3.77.0' );
 define( 'TWELLER_FLOW_2_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TWELLER_FLOW_2_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TWELLER_FLOW_2_TABLE_SESSIONS', 'tweller_sessions' );
@@ -34,11 +34,21 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gallery.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gallery-favorites.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-client-activity.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-culling.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-studio.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-api.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-shortcode.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-links.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-social-posting.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gift-cards.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-coupons.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-scarcity.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-referrals.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-giveaway.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-giveaway-meta.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-backdrop-edits.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-invoice.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-clients.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-social-dashboard.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-storage-guard.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-contacts.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-calendar.php';
@@ -46,6 +56,9 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-prints.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-print-fulfillment.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-print-providers.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-wipay.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-meta-events.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-landing.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-booking-alerts.php';
 
 if ( is_admin() ) {
     require_once TWELLER_FLOW_2_PLUGIN_DIR . 'admin/class-admin.php';
@@ -156,6 +169,9 @@ function tweller_flow_2_upgrade_check() {
         }
         TwellerFlow2_Session::forget_columns();
 
+        // Tweller Studio: proofs carry the camera frame id and studio flags.
+        TwellerFlow2_Studio::ensure_columns();
+
         // Widen code columns for friendly Shoot Codes (e.g. 04-July-2024-JohnDoe-Mini)
         $wpdb->query( "ALTER TABLE `{$wpdb->prefix}tweller_sessions` MODIFY `tracking_code` varchar(120) NOT NULL" );
         $wpdb->query( "ALTER TABLE `{$wpdb->prefix}tweller_gallery_photos` MODIFY `session_code` varchar(120) NOT NULL" );
@@ -248,11 +264,20 @@ function tweller_flow_2_init() {
     TwellerFlow2_Image_Consent::init();
     TwellerFlow2_Client_Activity::init();
     TwellerFlow2_Culling::init();
+    TwellerFlow2_Studio::init();
     TwellerFlow2_Booking_API::init();
     TwellerFlow2_Booking_Shortcode::init();
     TwellerFlow2_Booking_Links::init();
     TwellerFlow2_Social_Posting::init();
     TwellerFlow2_Gift_Cards::init();
+    TwellerFlow2_Coupons::init();
+    TwellerFlow2_Scarcity::init();
+    TwellerFlow2_Referrals::init();
+    TwellerFlow2_Giveaway::init();
+    TwellerFlow2_Giveaway_Meta::init();
+    TwellerFlow2_Backdrop_Edits::init();
+    TwellerFlow2_Clients::init();
+    TwellerFlow2_Social_Dashboard::init();
     TwellerFlow2_Storage_Guard::init();
     TwellerFlow2_Google_Contacts::init();
     TwellerFlow2_Google_Calendar::init();
@@ -260,6 +285,9 @@ function tweller_flow_2_init() {
     TwellerFlow2_Print_Fulfillment::init();
     TwellerFlow2_Print_Providers::init();
     TwellerFlow2_WiPay::init();
+    TwellerFlow2_Meta_Events::init();
+    TwellerFlow2_Landing::init();
+    TwellerFlow2_Booking_Alerts::init();
 
     // Auto-upgrade: create tables if missing
     $db_version = get_option( 'tweller_flow_2_db_version', '2.1.2' );
@@ -282,6 +310,17 @@ function tweller_flow_2_init() {
     add_action( 'wp_enqueue_scripts', 'tweller_flow_2_public_assets' );
 }
 add_action( 'init', 'tweller_flow_2_init' );
+
+/**
+ * The site is designed light. Some phone browsers (the Google app, Chrome's
+ * auto-dark, dark-mode extensions) recolour text on their own, which left
+ * white text on light cards. Opt out on the public site.
+ */
+function tweller_flow_2_light_only() {
+    echo '<meta name="color-scheme" content="only light">' . "\n";
+    echo '<meta name="darkreader-lock">' . "\n";
+}
+add_action( 'wp_head', 'tweller_flow_2_light_only', 1 );
 
 /**
  * Enqueue public-facing assets

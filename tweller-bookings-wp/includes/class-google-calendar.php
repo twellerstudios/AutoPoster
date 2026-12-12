@@ -67,8 +67,7 @@ class TwellerFlow2_Google_Calendar {
         self::sync_inline_with_retry( $session_id );
     }
 
-    /** Date, time, package, location or status changed — move the event
-     *  (or remove it, when the session was cancelled; sync_session decides). */
+    /** Date, time, package, location or status changed — move the event. */
     public static function on_session_updated( $session_id ) {
         if ( ! self::is_enabled() || ! TwellerFlow2_Google_Contacts::is_connected() ) return;
         self::sync_inline_with_retry( $session_id );
@@ -175,13 +174,6 @@ class TwellerFlow2_Google_Calendar {
         if ( ! $session ) {
             TwellerFlow2_Google_Contacts::log_event( 'calendar', $session_id, false, 'Session not found.' );
             return false;
-        }
-
-        // Cancelled bookings keep their row (history, payments) but must not
-        // hold time on the calendar. Every sync path lands here — payment
-        // updates, cron retries, back-fill — so guarding once covers them all.
-        if ( (string) $session->current_stage === 'cancelled' ) {
-            return self::delete_event( $session_id );
         }
 
         if ( empty( $session->session_date ) ) {

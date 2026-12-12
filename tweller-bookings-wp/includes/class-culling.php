@@ -13,8 +13,8 @@ class TwellerFlow2_Culling {
     const TABLE_SELECTIONS = 'tweller_culling_selections';
     const UPLOAD_SUBDIR    = 'tweller-culling';
 
-    /** Price per additional photo beyond package limit (TTD) */
-    const UPSELL_PRICE_PER_PHOTO = 30;
+    /** Legacy default; the live per-photo price comes from TwellerFlow2_Studio::pricing(). */
+    const UPSELL_PRICE_PER_PHOTO = 50;
 
     const FREEBIES = 0;
 
@@ -166,11 +166,14 @@ class TwellerFlow2_Culling {
             session_code varchar(120) NOT NULL,
             filename varchar(255) NOT NULL,
             original_filename varchar(255) NOT NULL,
+            frame varchar(60) NOT NULL DEFAULT '',
+            flags varchar(60) NOT NULL DEFAULT '',
             sort_order int DEFAULT 0,
             uploaded_at datetime DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),
             KEY session_id (session_id),
-            KEY session_code (session_code)
+            KEY session_code (session_code),
+            KEY session_frame (session_id,frame)
         ) $charset_collate;";
 
         $selections_table = $wpdb->prefix . self::TABLE_SELECTIONS;
@@ -292,34 +295,44 @@ class TwellerFlow2_Culling {
 
     // ── Get Proofs (Client) ────────────────────────────
 
+    /** A client may read/act on the portal: no password, or a valid token. */
+    private static function client_unlocked( $session, $token ) {
+        $hash = get_option( 'tweller_culling_pw_' . $session->id, '' );
+        if ( empty( $hash ) ) return true;
+        return $token && TwellerFlow2_Gallery::verify_token( $session->id, $token );
+    }
+
+    private static function proof_payload( $proof, $proof_url ) {
+        $flags = TwellerFlow2_Studio::proof_flags( $proof );
+        return array(
+            'id'           => (int) $proof->id,
+            'filename'     => $proof->filename,
+            'frame'        => TwellerFlow2_Studio::proof_frame( $proof ),
+            'thumb_url'    => $proof_url . '/thumbs/' . $proof->filename,
+            'url'          => $proof_url . '/' . $proof->filename,
+            'studio_pick'  => in_array( 'studio_pick', $flags, true ),
+            'client_heart' => in_array( 'client_heart', $flags, true ),
+        );
+    }
+
     public static function rest_get_proofs( $request ) {
         $code  = sanitize_text_field( $request['code'] );
-        $token = sanitize_text_field( $request->get_param( 'token' ) );
+        $token = sanitize_text_field( (string) $request->get_param( 'token' ) );
 
         $session = TwellerFlow2_Session::get_by_code( $code );
         if ( ! $session ) {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
+        if ( class_exists( 'TwellerFlow2_Studio' ) ) TwellerFlow2_Studio::ensure_columns();
 
         if ( ! self::is_culling_enabled( $session->id ) ) {
             return rest_ensure_response( array( 'ok' => true, 'culling_enabled' => false ) );
         }
 
-        // Check if culling is ready (proofs uploaded)
-        $is_ready = get_option( 'tweller_culling_ready_' . $session->id, false );
+        $is_ready     = get_option( 'tweller_culling_ready_' . $session->id, false );
+        $has_password = ! empty( get_option( 'tweller_culling_pw_' . $session->id, '' ) );
 
-        // Check password
-        $password_hash = get_option( 'tweller_culling_pw_' . $session->id, '' );
-        $has_password = ! empty( $password_hash );
-        $is_unlocked = false;
-
-        if ( $has_password && $token ) {
-            $is_unlocked = TwellerFlow2_Gallery::verify_token( $session->id, $token );
-        } elseif ( ! $has_password ) {
-            $is_unlocked = true;
-        }
-
-        if ( ! $is_unlocked ) {
+        if ( ! self::client_unlocked( $session, $token ) ) {
             return rest_ensure_response( array(
                 'ok'              => true,
                 'culling_enabled' => true,
@@ -331,31 +344,21 @@ class TwellerFlow2_Culling {
             ));
         }
 
-        // Already submitted?
         $submitted = get_option( 'tweller_culling_submitted_' . $session->id, false );
+        $pricing   = TwellerFlow2_Studio::pricing( $session );
 
-        // Get package info
-        $packages = get_option( 'tweller_flow_2_packages', array() );
-        $pkg = $packages[ $session->package_type ] ?? array();
-        $included_images = $pkg['images'] ?? 15;
-
-        // Get proofs
-        $proofs = self::get_proofs( $session->id );
+        $proofs    = self::get_proofs( $session->id );
         $proof_url = self::get_proof_url( $code );
-
         $proof_list = array();
         foreach ( $proofs as $proof ) {
-            $proof_list[] = array(
-                'id'        => $proof->id,
-                'filename'  => $proof->filename,
-                'thumb_url' => $proof_url . '/thumbs/' . $proof->filename,
-                'url'       => $proof_url . '/' . $proof->filename,
-            );
+            $proof_list[] = self::proof_payload( $proof, $proof_url );
         }
 
-        // Get current selections
-        $selections = self::get_selections( $session->id );
-        $selected_ids = array_map( function( $s ) { return (int) $s->proof_id; }, $selections );
+        // Selection order matters (first N are the included ones), so keep it.
+        $selected_ids = array();
+        foreach ( self::get_selections_in_order( $session->id ) as $s ) $selected_ids[] = (int) $s->proof_id;
+
+        $extras = TwellerFlow2_Studio::extras_state( $session->id );
 
         return rest_ensure_response( array(
             'ok'                    => true,
@@ -365,15 +368,23 @@ class TwellerFlow2_Culling {
             'unlocked'              => true,
             'submitted'             => (bool) $submitted,
             'client_name'           => $session->client_name,
+            'first_name'            => trim( explode( ' ', trim( (string) $session->client_name ) )[0] ),
             'session_date'          => $session->session_date,
-            'package_name'          => $pkg['name'] ?? ucfirst( $session->package_type ),
-            'included_images'       => $included_images,
+            'package_name'          => $pricing['package_name'],
+            'included_images'       => $pricing['included'],
             'freebies'              => self::FREEBIES,
-            'max_free'              => $included_images + self::FREEBIES,
-            'upsell_price_per_photo'=> self::UPSELL_PRICE_PER_PHOTO,
+            'max_free'              => $pricing['included'],
+            'upsell_price_per_photo'=> $pricing['extra_each'],
+            'pricing'               => $pricing,
             'proofs'                => $proof_list,
             'proof_count'           => count( $proof_list ),
             'selected_ids'          => $selected_ids,
+            'extras'                => $extras,
+            'pay_url'               => TwellerFlow2_Studio::extras_pay_url( $session ),
+            'bank_details'          => $extras['due'] > 0 ? (string) get_option( 'tweller_flow_2_banking', '' ) : '',
+            'tracker_url'           => TwellerFlow2_Notifications::get_tracker_url( $session->tracking_code ),
+            // Backdrops this client booked: which one goes on which photo is chosen here.
+            'backdrops'             => class_exists( 'TwellerFlow2_Backdrop_Edits' ) ? TwellerFlow2_Backdrop_Edits::portal_data( $session ) : null,
         ));
     }
 
@@ -381,75 +392,119 @@ class TwellerFlow2_Culling {
 
     public static function rest_submit_selections( $request ) {
         $code      = sanitize_text_field( $request['code'] );
-        $token     = sanitize_text_field( $request->get_param( 'token' ) );
+        $token     = sanitize_text_field( (string) $request->get_param( 'token' ) );
         $proof_ids = $request->get_param( 'proof_ids' );
-        $upsell    = sanitize_text_field( $request->get_param( 'upsell_tier' ) );
+        $bundle    = ! empty( $request->get_param( 'bundle' ) );
 
         $session = TwellerFlow2_Session::get_by_code( $code );
         if ( ! $session ) {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
-
-        // Check already submitted
+        if ( ! self::client_unlocked( $session, $token ) ) {
+            return new WP_Error( 'locked', 'Please enter your password again.', array( 'status' => 403 ) );
+        }
         if ( get_option( 'tweller_culling_submitted_' . $session->id, false ) ) {
-            return new WP_Error( 'already_submitted', 'Selections already submitted', array( 'status' => 400 ) );
+            return new WP_Error( 'already_submitted', 'Your choices are already in. You can still add more photos below.', array( 'status' => 409 ) );
         }
 
+        if ( $bundle ) {
+            if ( TwellerFlow2_Studio::pricing( $session )['bundle_price'] <= 0 ) {
+                return new WP_Error( 'no_bundle', '"Every photo" is not offered for this package.', array( 'status' => 400 ) );
+            }
+            // Their own picks first (they keep their order), then everything else.
+            $all = array_map( function ( $p ) { return (int) $p->id; }, self::get_proofs( $session->id ) );
+            $mine = is_array( $proof_ids ) ? array_values( array_intersect( array_map( 'intval', $proof_ids ), $all ) ) : array();
+            $proof_ids = array_values( array_unique( array_merge( $mine, $all ) ) );
+        }
         if ( ! is_array( $proof_ids ) || empty( $proof_ids ) ) {
-            return new WP_Error( 'no_selections', 'No photos selected', array( 'status' => 400 ) );
+            return new WP_Error( 'no_selections', 'Choose at least one photo.', array( 'status' => 400 ) );
         }
 
-        $result = self::apply_selections( $session, $code, $proof_ids, 'Client submitted' );
-        $total_selected = $result['total'];
-        $extra_count    = $result['extra'];
-        $extra_cost_ttd = $result['extra_cost'];
-        $included       = $result['included'];
+        $result = self::apply_selections( $session, $code, $proof_ids, 'Client submitted', $request->get_param( 'backdrops' ), $bundle );
 
-        // Track activity
         if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
             TwellerFlow2_Client_Activity::log(
                 $session->id, $code, 'culling_submitted',
-                $total_selected . ' photos selected' . ( $extra_count > 0 ? ' (+' . $extra_count . ' extra = $' . $extra_cost_ttd . ' TTD)' : '' )
+                $result['total'] . ' photos selected' . ( $result['extra_cost'] > 0 ? ' (' . ( $bundle ? 'every photo' : '+' . $result['extra'] . ' extra' ) . ' = TT$' . $result['extra_cost'] . ')' : '' )
             );
         }
 
-        // Send confirmation email to client
-        self::send_selection_email( $session, $total_selected, $included, $extra_count, $extra_cost_ttd );
+        self::send_selection_email( $session, $result['total'], $result['included'], $result['extra'], $result['extra_cost'], $result['tier'] );
 
-        return rest_ensure_response( array(
-            'ok'         => true,
-            'selected'   => $total_selected,
-            'extra'      => $extra_count,
-            'extra_cost' => $extra_cost_ttd,
-        ));
+        return rest_ensure_response( self::after_choice_payload( $session, $result ) );
+    }
+
+    /**
+     * Add-on round: after submitting, a client can buy more photos (one by
+     * one, or every remaining photo with the package's "every photo" price).
+     */
+    public static function rest_addon( $request ) {
+        $code    = sanitize_text_field( $request['code'] );
+        $token   = sanitize_text_field( (string) $request->get_param( 'token' ) );
+        $bundle  = ! empty( $request->get_param( 'bundle' ) );
+        $session = TwellerFlow2_Session::get_by_code( $code );
+        if ( ! $session ) return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
+        if ( ! self::client_unlocked( $session, $token ) ) return new WP_Error( 'locked', 'Please enter your password again.', array( 'status' => 403 ) );
+        if ( ! get_option( 'tweller_culling_submitted_' . $session->id, false ) ) {
+            return new WP_Error( 'not_submitted', 'Submit your first choices before adding more.', array( 'status' => 409 ) );
+        }
+
+        $all      = array_map( function ( $p ) { return (int) $p->id; }, self::get_proofs( $session->id ) );
+        $current  = array_map( function ( $s ) { return (int) $s->proof_id; }, self::get_selections_in_order( $session->id ) );
+        $wanted   = $bundle ? array_diff( $all, $current ) : array_intersect( array_map( 'intval', (array) $request->get_param( 'proof_ids' ) ), $all );
+        $new      = array_values( array_diff( $wanted, $current ) );
+        if ( ! $new ) return new WP_Error( 'nothing_new', 'Those photos are already in your selection.', array( 'status' => 400 ) );
+        if ( $bundle && TwellerFlow2_Studio::pricing( $session )['bundle_price'] <= 0 ) {
+            return new WP_Error( 'no_bundle', '"Every photo" is not offered for this package.', array( 'status' => 400 ) );
+        }
+
+        $ids    = array_merge( $current, $new );
+        $result = self::apply_selections( $session, $code, $ids, 'Client added', null, $bundle || TwellerFlow2_Studio::extras_state( $session->id )['tier'] === 'bundle', 'addon' );
+
+        if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
+            TwellerFlow2_Client_Activity::log( $session->id, $code, 'culling_addon', 'Added ' . count( $new ) . ' photos' . ( $bundle ? ' (every photo)' : '' ) . ' · TT$' . $result['extra_cost'] . ' total extras' );
+        }
+        self::send_selection_email( $session, $result['total'], $result['included'], $result['extra'], $result['extra_cost'], $result['tier'] );
+
+        $payload = self::after_choice_payload( $session, $result );
+        $payload['added'] = count( $new );
+        return rest_ensure_response( $payload );
+    }
+
+    private static function after_choice_payload( $session, $result ) {
+        $extras = TwellerFlow2_Studio::extras_state( $session->id );
+        return array(
+            'ok'           => true,
+            'selected'     => $result['total'],
+            'extra'        => $result['extra'],
+            'extra_cost'   => $result['extra_cost'],
+            'tier'         => $result['tier'],
+            'extras'       => $extras,
+            'selected_ids' => array_map( function ( $s ) { return (int) $s->proof_id; }, self::get_selections_in_order( $session->id ) ),
+            'pay_url'      => TwellerFlow2_Studio::extras_pay_url( $session ),
+            'bank_details' => $extras['due'] > 0 ? (string) get_option( 'tweller_flow_2_banking', '' ) : '',
+        );
     }
 
     /**
      * Persist a set of proof selections (in click order: the first
      * package-included picks get 1 star, extras get 2), mark the round
-     * submitted, store upsell info, and advance the pipeline to "culled".
-     * Shared by the client portal submit and the admin editor.
+     * submitted, price the extras, and advance the pipeline to "culled".
+     * Shared by the client portal, the add-on round and the admin editor.
      */
-    private static function apply_selections( $session, $code, $proof_ids, $who = 'Client submitted' ) {
-        $packages = get_option( 'tweller_flow_2_packages', array() );
-        $pkg = $packages[ $session->package_type ] ?? array();
-        $included = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
-
-        // Per-photo model: no hard cap — extra photos incur a per-photo fee
-        $total_selected = count( $proof_ids );
-        $extra_count    = max( 0, $total_selected - $included );
-        $extra_cost_ttd = $extra_count * self::UPSELL_PRICE_PER_PHOTO;
-
+    private static function apply_selections( $session, $code, $proof_ids, $who = 'Client submitted', $bd_map = null, $bundle = false, $kind = 'select' ) {
         global $wpdb;
         $sel_table   = $wpdb->prefix . self::TABLE_SELECTIONS;
         $proof_table = $wpdb->prefix . self::TABLE_PROOFS;
+
+        $proof_ids = array_values( array_unique( array_map( 'intval', (array) $proof_ids ) ) );
+        $included  = TwellerFlow2_Studio::pricing( $session )['included'];
 
         // Clear old selections
         $wpdb->delete( $sel_table, array( 'session_id' => $session->id ) );
 
         $selection_index = 0;
         foreach ( $proof_ids as $pid ) {
-            $pid = intval( $pid );
             $proof = $wpdb->get_row( $wpdb->prepare(
                 "SELECT * FROM $proof_table WHERE id = %d AND session_id = %d", $pid, $session->id
             ));
@@ -457,19 +512,17 @@ class TwellerFlow2_Culling {
 
             $selection_index++;
             // First $included selections = 1 star (base package), extras = 2 stars
-            $star_rating = ( $selection_index <= $included ) ? 1 : 2;
-
             $wpdb->insert( $sel_table, array(
                 'session_id'   => $session->id,
                 'session_code' => $code,
                 'proof_id'     => $pid,
                 'filename'     => $proof->original_filename,
-                'star_rating'  => $star_rating,
+                'star_rating'  => ( $selection_index <= $included ) ? 1 : 2,
                 'selected_at'  => current_time( 'mysql' ),
             ));
         }
+        $total_selected = $selection_index;
 
-        // Mark as submitted
         update_option( 'tweller_culling_submitted_' . $session->id, current_time( 'mysql' ) );
 
         // Advance the pipeline: selections are in, session moves to "culled"
@@ -478,21 +531,30 @@ class TwellerFlow2_Culling {
         $culled_idx  = array_search( 'culled', $stage_keys );
         if ( $current_idx !== false && $culled_idx !== false && $current_idx < $culled_idx ) {
             TwellerFlow2_Session::set_stage( $session->id, 'culled', $who . ' ' . $total_selected . ' photo selections', false );
+        } elseif ( $kind === 'addon' ) {
+            TwellerFlow2_Session::record_stage_history( $session->id, $session->current_stage, (int) $session->current_stage_index, $who . ' photos: now ' . $total_selected . ' selected' );
         }
 
-        // Store extra cost info
-        update_option( 'tweller_culling_upsell_' . $session->id, array(
-            'extra_count' => $extra_count,
-            'price_each'  => self::UPSELL_PRICE_PER_PHOTO,
-            'total_price' => $extra_cost_ttd,
-            'count'       => $total_selected,
-        ));
+        $quote  = TwellerFlow2_Studio::quote( $session, $total_selected, $bundle, self::count_proofs( $session->id ) );
+        $extras = TwellerFlow2_Studio::record_extras( $session, $quote, $total_selected, $kind );
+
+        // Which backdrop goes on which photo. An admin edit or add-on (no map)
+        // keeps earlier choices for photos that are still selected.
+        if ( class_exists( 'TwellerFlow2_Backdrop_Edits' ) ) {
+            if ( ! is_array( $bd_map ) ) {
+                $plan   = TwellerFlow2_Backdrop_Edits::plan_for( $session );
+                $bd_map = array();
+                foreach ( (array) ( $plan['assign'] ?? array() ) as $pid => $row ) $bd_map[ (int) $pid ] = $row['key'];
+            }
+            TwellerFlow2_Backdrop_Edits::save_assignments( $session, $bd_map, $proof_ids );
+        }
 
         return array(
             'total'      => $total_selected,
-            'extra'      => $extra_count,
-            'extra_cost' => $extra_cost_ttd,
+            'extra'      => max( 0, $total_selected - $included ),
+            'extra_cost' => $extras['amount'],
             'included'   => $included,
+            'tier'       => $extras['tier'],
         );
     }
 
@@ -519,7 +581,8 @@ class TwellerFlow2_Culling {
             return rest_ensure_response( array( 'ok' => true, 'selected' => 0, 'cleared' => true ) );
         }
 
-        $result = self::apply_selections( $session, $code, $proof_ids, 'Admin set' );
+        $keep_bundle = TwellerFlow2_Studio::extras_state( $session->id )['tier'] === 'bundle';
+        $result = self::apply_selections( $session, $code, $proof_ids, 'Admin set', null, $keep_bundle, 'admin' );
 
         if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
             TwellerFlow2_Client_Activity::log(
@@ -664,6 +727,11 @@ class TwellerFlow2_Culling {
     // ── Shortcode ──────────────────────────────────────
 
     public static function render_shortcode( $atts ) {
+        // Block themes render page content before wp_head registers scripts, and
+        // wp_localize_script() on an unregistered handle silently drops its data.
+        if ( ! wp_script_is( 'tweller-flow-2-culling', 'registered' ) && function_exists( 'tweller_flow_2_public_assets' ) ) {
+            tweller_flow_2_public_assets();
+        }
         wp_enqueue_style( 'tweller-flow-2-culling' );
         wp_enqueue_script( 'tweller-flow-2-culling' );
 
@@ -711,121 +779,150 @@ class TwellerFlow2_Culling {
     }
 
     private static function render_portal( $session ) {
-        $packages = get_option( 'tweller_flow_2_packages', array() );
-        $pkg = $packages[ $session->package_type ] ?? array();
-        $pkg_name = $pkg['name'] ?? ucfirst( $session->package_type );
-        $included = $pkg['images'] ?? 15;
+        $pricing  = TwellerFlow2_Studio::pricing( $session );
+        $first    = trim( explode( ' ', trim( (string) $session->client_name ) )[0] );
+        $studio   = ! empty( $_GET['studio'] );
+        $money    = function ( $n ) { return 'TT$' . number_format( (float) $n, ( floor( $n ) == $n ) ? 0 : 2 ); };
         ?>
-        <script>document.title = <?php echo wp_json_encode( $session->client_name . ' — Choose Your Photos | Tweller Studios' ); ?>;</script>
-        <div class="tc-portal" data-code="<?php echo esc_attr( $session->tracking_code ); ?>">
+        <script>document.title = <?php echo wp_json_encode( $session->client_name . ' — Choose your photos | Tweller Studios' ); ?>;</script>
+        <div class="tc-portal<?php echo $studio ? ' tc-portal--studio' : ''; ?>" data-code="<?php echo esc_attr( $session->tracking_code ); ?>" data-studio="<?php echo $studio ? '1' : '0'; ?>">
 
-            <!-- Header -->
-            <div class="tc-portal__header">
-                <h1 class="tc-portal__title">TWELLER STUDIOS</h1>
-                <h2 class="tc-portal__subtitle">Choose Your Photos</h2>
-                <p class="tc-portal__greeting">Hi <?php echo esc_html( $session->client_name ); ?>! Browse your proofs and select the ones you'd like retouched.</p>
-                <div class="tc-portal__meta">
-                    <span class="tc-portal__badge"><?php echo esc_html( $pkg_name ); ?></span>
-                    <span class="tc-portal__included"><?php echo $included; ?> photos included + <?php echo self::FREEBIES; ?> free</span>
-                </div>
+            <div class="tc-bar">
+                <span class="tc-bar__brand">Tweller Studios</span>
+                <span class="tc-bar__pkg"><?php echo esc_html( $pricing['package_name'] ); ?></span>
             </div>
 
-            <!-- Password gate -->
-            <div class="tc-portal__password" id="tc-password" style="display:none;">
-                <div class="tc-portal__lock-icon">
-                    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1"/></svg>
-                </div>
-                <p>Enter your password to view your proofs.</p>
-                <form class="tc-portal__pw-form" id="tc-pw-form">
-                    <input type="password" id="tc-pw-input" placeholder="Enter password" required>
-                    <button type="submit" class="tc-btn tc-btn--primary">Unlock</button>
+            <header class="tc-head">
+                <h1 class="tc-head__title">Choose your photos, <?php echo esc_html( $first ); ?></h1>
+                <p class="tc-head__lede" id="tc-lede">
+                    <?php if ( $pricing['unlimited'] ) : ?>
+                        Every photo you choose is retouched and delivered to your gallery.
+                    <?php else : ?>
+                        <?php echo (int) $pricing['included']; ?> retouched photos are included. Tap a photo to choose it, then review your choices.
+                    <?php endif; ?>
+                </p>
+                <?php if ( ! $pricing['unlimited'] ) : ?>
+                <p class="tc-prices-line"><b><?php echo (int) $pricing['included']; ?> included</b><?php if ( $pricing['extra_each'] > 0 ) : ?> · extras <?php echo esc_html( $money( $pricing['extra_each'] ) ); ?> each<?php endif; ?><?php if ( $pricing['bundle_price'] > 0 ) : ?> · <span class="tc-gold" id="tc-price-line-bundle">every photo <?php echo esc_html( $money( $pricing['bundle_price'] ) ); ?></span><?php endif; ?></p>
+                <dl class="tc-prices" id="tc-prices">
+                    <div><dt>Included</dt><dd><?php echo (int) $pricing['included']; ?> photos</dd></div>
+                    <?php if ( $pricing['extra_each'] > 0 ) : ?><div><dt>Extra photos</dt><dd><?php echo esc_html( $money( $pricing['extra_each'] ) ); ?> each</dd></div><?php endif; ?>
+                    <?php if ( $pricing['bundle_price'] > 0 ) : ?><div class="tc-prices__deal" id="tc-price-bundle"><dt>Every photo</dt><dd><?php echo esc_html( $money( $pricing['bundle_price'] ) ); ?> extra</dd></div><?php endif; ?>
+                </dl>
+                <?php endif; ?>
+            </header>
+
+            <section class="tc-gate" id="tc-password" hidden>
+                <h2 class="tc-gate__title">This gallery is private</h2>
+                <p>Enter the password from your email to see your photos.</p>
+                <form class="tc-gate__form" id="tc-pw-form">
+                    <label class="tc-sr" for="tc-pw-input">Password</label>
+                    <input type="password" id="tc-pw-input" autocomplete="current-password" placeholder="Password" required>
+                    <button type="submit" class="tc-btn tc-btn--primary">Show my photos</button>
                 </form>
-                <p class="tc-portal__pw-error" id="tc-pw-error" style="display:none;">Incorrect password.</p>
+                <p class="tc-gate__error" id="tc-pw-error" role="alert" hidden>That password didn't match. Check your email and try again.</p>
+            </section>
+
+            <div class="tc-state" id="tc-loading" role="status"><span class="tc-spinner" aria-hidden="true"></span><p>Loading your photos…</p></div>
+            <div class="tc-state" id="tc-not-ready" hidden><p>Your photos are still being prepared. We'll email you the moment they're ready.</p></div>
+            <div class="tc-state tc-state--error" id="tc-error" role="alert" hidden><p id="tc-error-text"></p><button type="button" class="tc-btn tc-btn--quiet" id="tc-retry">Try again</button></div>
+
+            <div id="tc-app" hidden>
+                <nav class="tc-filter" id="tc-filter" aria-label="Show photos">
+                    <button type="button" class="tc-filter__btn is-on" data-filter="all">All <span data-count="all"></span></button>
+                    <button type="button" class="tc-filter__btn" data-filter="fav" hidden>Studio favourites <span data-count="fav"></span></button>
+                    <button type="button" class="tc-filter__btn" data-filter="chosen">Chosen <span data-count="chosen"></span></button>
+                </nav>
+
+                <!-- The client's backdrops: which one goes on which photo (filled by culling.js) -->
+                <div class="tc-bd" id="tc-bd" hidden></div>
+
+                <div class="tc-grid" id="tc-grid"></div>
             </div>
 
-            <!-- Loading -->
-            <div class="tc-portal__loading" id="tc-loading">
-                <div class="tc-spinner"></div>
-                <p>Loading your proofs...</p>
-            </div>
+            <!-- After submitting: thanks, what is owed, and adding more -->
+            <section class="tc-done" id="tc-submitted" hidden>
+                <h2 class="tc-done__title" id="tc-done-title">Thank you, <?php echo esc_html( $first ); ?>. We have your choices.</h2>
+                <p class="tc-done__lede" id="tc-done-lede"></p>
+                <div class="tc-pay" id="tc-pay" hidden></div>
+                <div class="tc-done__strip" id="tc-done-strip"></div>
+                <p class="tc-done__links">
+                    <a href="<?php echo esc_url( TwellerFlow2_Notifications::get_tracker_url( $session->tracking_code ) ); ?>">Follow your edit on the session tracker</a>
+                </p>
+                <div class="tc-more" id="tc-more" hidden>
+                    <h3 class="tc-more__title">Want more of your photos?</h3>
+                    <p class="tc-more__lede" id="tc-more-lede"></p>
+                    <div class="tc-more__actions" id="tc-more-actions"></div>
+                    <div class="tc-grid tc-grid--more" id="tc-more-grid"></div>
+                </div>
+                <?php if ( $studio ) : ?>
+                    <p class="tc-done__handback">All done. Please hand the screen back to your photographer.</p>
+                <?php endif; ?>
+            </section>
 
-            <!-- Not ready -->
-            <div class="tc-portal__message" id="tc-not-ready" style="display:none;">
-                <p>Your proofs are being prepared. We'll send you an email when they're ready!</p>
-            </div>
-
-            <!-- Already submitted -->
-            <div class="tc-portal__message tc-portal__message--success" id="tc-submitted" style="display:none;">
-                <h3>Selections Received!</h3>
-                <p>Thank you! We've received your photo selections and will begin retouching them shortly.</p>
-                <p>Track your session progress: <a href="<?php echo esc_url( TwellerFlow2_Notifications::get_tracker_url( $session->tracking_code ) ); ?>">View Tracker</a></p>
-            </div>
-
-            <!-- Selection counter (sticky) -->
-            <div class="tc-counter" id="tc-counter" style="display:none;">
-                <div class="tc-counter__inner">
-                    <div class="tc-counter__left">
-                        <span class="tc-counter__count" id="tc-count">0</span>
-                        <span class="tc-counter__sep">/</span>
-                        <span class="tc-counter__max" id="tc-max">0</span>
-                        <span class="tc-counter__label">selected</span>
-                    </div>
-                    <div class="tc-counter__right">
-                        <button class="tc-btn tc-btn--primary tc-btn--submit" id="tc-submit-btn" disabled>Submit Selections</button>
+            <!-- Sticky selection bar -->
+            <div class="tc-dock" id="tc-counter" hidden>
+                <div class="tc-dock__inner">
+                    <p class="tc-dock__status" id="tc-dock-status" aria-live="polite"></p>
+                    <div class="tc-dock__actions">
+                        <?php if ( $studio ) : ?><button type="button" class="tc-btn tc-btn--quiet" id="tc-later">I'll choose at home</button><?php endif; ?>
+                        <button type="button" class="tc-btn tc-btn--primary" id="tc-submit-btn" disabled>Review my choices</button>
                     </div>
                 </div>
             </div>
 
-            <!-- Photo grid -->
-            <div class="tc-grid" id="tc-grid" style="display:none;"></div>
-
-            <!-- Confirm modal -->
-            <div class="tc-modal" id="tc-confirm-modal" style="display:none;">
-                <div class="tc-modal__backdrop"></div>
-                <div class="tc-modal__content">
-                    <h3>Confirm Your Selections</h3>
-                    <p>You've selected <strong id="tc-confirm-count">0</strong> photos for retouching.</p>
-                    <p id="tc-confirm-upsell" style="display:none; background:#FEF9EC; border:1px solid #FCD34D; border-radius:8px; padding:12px 14px; color:#92400E;"></p>
-                    <p><strong>This cannot be undone.</strong> Are you sure?</p>
+            <!-- Review and confirm -->
+            <div class="tc-modal" id="tc-confirm-modal" hidden>
+                <div class="tc-modal__backdrop" data-close></div>
+                <div class="tc-modal__content" role="dialog" aria-modal="true" aria-labelledby="tc-confirm-title">
+                    <h3 id="tc-confirm-title">Ready to send your choices?</h3>
+                    <div id="tc-confirm-body"></div>
+                    <p class="tc-modal__note">After you send them, these photos go to retouching. You can still add more photos later.</p>
                     <div class="tc-modal__actions">
-                        <button class="tc-btn tc-btn--secondary" id="tc-confirm-cancel">Go Back</button>
-                        <button class="tc-btn tc-btn--primary" id="tc-confirm-yes">Confirm &amp; Submit</button>
+                        <button type="button" class="tc-btn tc-btn--quiet" id="tc-confirm-cancel">Keep choosing</button>
+                        <button type="button" class="tc-btn tc-btn--primary" id="tc-confirm-yes">Send my choices</button>
                     </div>
                 </div>
             </div>
 
+            <div class="tc-toast" id="tc-toast" role="status" aria-live="polite" hidden></div>
         </div>
         <?php
     }
 
     // ── Email ──────────────────────────────────────────
 
+    /** "TT$50" / "TT$12.50" */
+    private static function ttd( $n ) {
+        $n = (float) $n;
+        return 'TT$' . number_format( $n, floor( $n ) == $n ? 0 : 2 );
+    }
+
     public static function send_culling_email( $session ) {
         if ( empty( $session->client_email ) ) return;
 
         $culling_url = self::get_culling_page_url( $session->tracking_code );
-        $packages = get_option( 'tweller_flow_2_packages', array() );
-        $pkg = $packages[ $session->package_type ] ?? array();
-        $pkg_name = $pkg['name'] ?? ucfirst( $session->package_type );
-        $included = $pkg['images'] ?? 15;
+        $pricing     = TwellerFlow2_Studio::pricing( $session );
+        $pkg_name    = $pricing['package_name'];
+        $included    = $pricing['included'];
 
         $first_name = trim( explode( ' ', trim( $session->client_name ) )[0] );
         $subject = "Time to choose your photos, {$first_name} ✨";
 
-        $package_details = TwellerFlow2_Notifications::email_card( 'Your Package', "
-                <p style='margin:6px 0; color:#3D3630;'><strong>{$pkg_name}:</strong> {$included} retouched photos included" . ( self::FREEBIES > 0 ? " + " . self::FREEBIES . " bonus free" : "" ) . "</p>
-                <p style='margin:6px 0; color:#3D3630;'>Select up to <strong>" . ( $included + self::FREEBIES ) . "</strong> photos at no extra cost.</p>
-                <p style='margin:6px 0; color:#8A8178;'><em>Want more? You can add extra photos during selection.</em></p>
-            " );
+        $lines = "<p style='margin:6px 0; color:#3D3630;'><strong>{$pkg_name}:</strong> {$included} retouched photos included.</p>";
+        if ( ! $pricing['unlimited'] ) {
+            if ( $pricing['extra_each'] > 0 ) $lines .= "<p style='margin:6px 0; color:#3D3630;'>Extra photos: " . self::ttd( $pricing['extra_each'] ) . " each.</p>";
+            if ( $pricing['bundle_price'] > 0 ) $lines .= "<p style='margin:6px 0; color:#3D3630;'>Or keep <strong>every photo</strong> from your session for " . self::ttd( $pricing['bundle_price'] ) . " extra.</p>";
+        }
+        $package_details = TwellerFlow2_Notifications::email_card( 'Your Package', $lines );
         $choose_button = "<div style='text-align:center; margin:30px 0;'>" . TwellerFlow2_Notifications::email_button( $culling_url, 'Choose My Photos' ) . "</div>";
         $before_card   = TwellerFlow2_Notifications::email_card( 'Before You Start', "
-                <p style='margin:0; color:#3D3630; line-height:1.7;'>Once you submit your selections they can't be changed, so take your time — there's no rush.</p>
+                <p style='margin:0; color:#3D3630; line-height:1.7;'>Take your time. When you send your choices they go straight to retouching, and you can still add more photos afterwards.</p>
             " );
 
         $body = "
-            <h2 style='color:#101010; font-weight:600;'>Your proofs are ready</h2>
+            <h2 style='color:#101010; font-weight:600;'>Your photos are ready</h2>
             <p style='color:#3D3630;'>Hi {$session->client_name},</p>
-            <p style='color:#3D3630; line-height:1.7;'>The exciting part — your photo proofs are ready for viewing. Take your time browsing, and pick the ones you'd love us to retouch and finish for you.</p>
+            <p style='color:#3D3630; line-height:1.7;'>Your photos from the studio are ready to view. Pick the ones you'd love us to retouch and finish for you.</p>
 
             {$package_details}
 
@@ -876,7 +973,13 @@ class TwellerFlow2_Culling {
 
         delete_option( 'tweller_culling_submitted_' . $session_id );
         delete_option( 'tweller_culling_ready_' . $session_id );
-        delete_option( 'tweller_culling_upsell_' . $session_id );
+        // Money already received is never forgotten by a reset.
+        $upsell = get_option( 'tweller_culling_upsell_' . $session_id, array() );
+        if ( is_array( $upsell ) && ! empty( $upsell['paid_amount'] ) ) {
+            update_option( 'tweller_culling_upsell_' . $session_id, array_intersect_key( $upsell, array_flip( array( 'paid_amount', 'paid_method', 'paid_at', 'txn' ) ) ), false );
+        } else {
+            delete_option( 'tweller_culling_upsell_' . $session_id );
+        }
     }
 
     public static function set_password( $session_id, $password ) {
@@ -913,7 +1016,7 @@ class TwellerFlow2_Culling {
             if ( $session ) {
                 $packages = get_option( 'tweller_flow_2_packages', array() );
                 $pkg      = $packages[ $session->package_type ] ?? array();
-                $included = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
+                $included = TwellerFlow2_Studio::pricing( $session )['included'];
 
                 $idx = 0;
                 foreach ( $selections as $sel ) {
@@ -933,6 +1036,15 @@ class TwellerFlow2_Culling {
         });
 
         return $selections;
+    }
+
+    /** Selections in the order they were made (the first N are the included ones). */
+    public static function get_selections_in_order( $session_id ) {
+        global $wpdb;
+        $table = $wpdb->prefix . self::TABLE_SELECTIONS;
+        return $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM $table WHERE session_id = %d ORDER BY id ASC", $session_id
+        ));
     }
 
     public static function get_proof_dir( $session_code ) {
@@ -1040,7 +1152,7 @@ class TwellerFlow2_Culling {
         imagedestroy( $wm );
     }
 
-    private static function create_thumbnail( $source, $dest, $max_width = 600 ) {
+    public static function create_thumbnail( $source, $dest, $max_width = 600 ) {
         $editor = wp_get_image_editor( $source );
         if ( is_wp_error( $editor ) ) {
             @copy( $source, $dest );
@@ -1197,7 +1309,7 @@ class TwellerFlow2_Culling {
             'ready'          => (bool) get_option( 'tweller_culling_ready_' . $session->id, false ),
             'submitted'      => (bool) get_option( 'tweller_culling_submitted_' . $session->id, false ),
             'included_images'=> $included,
-            'price_per_photo'=> self::UPSELL_PRICE_PER_PHOTO,
+            'price_per_photo'=> TwellerFlow2_Studio::pricing( $session )['extra_each'],
         ));
     }
 
@@ -1224,7 +1336,7 @@ class TwellerFlow2_Culling {
 
         $packages = get_option( 'tweller_flow_2_packages', array() );
         $pkg      = $packages[ $session->package_type ] ?? array();
-        $included = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
+        $included = TwellerFlow2_Studio::pricing( $session )['included'];
 
         $list = array();
         foreach ( $proofs as $p ) {
@@ -1248,7 +1360,7 @@ class TwellerFlow2_Culling {
             'total_proofs'    => count( $list ),
             'total_selected'  => count( $selections ),
             'included'        => $included,
-            'price_per_photo' => self::UPSELL_PRICE_PER_PHOTO,
+            'price_per_photo' => TwellerFlow2_Studio::pricing( $session )['extra_each'],
             'submitted'       => (bool) get_option( 'tweller_culling_submitted_' . $session->id, false ),
         ));
     }
@@ -1390,7 +1502,7 @@ class TwellerFlow2_Culling {
 
         $packages = get_option( 'tweller_flow_2_packages', array() );
         $pkg      = $packages[ $session->package_type ] ?? array();
-        $included = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
+        $included = TwellerFlow2_Studio::pricing( $session )['included'];
 
         // Build CSV
         $lines   = array();
@@ -1399,7 +1511,7 @@ class TwellerFlow2_Culling {
         foreach ( $selections as $sel ) {
             $idx++;
             $star   = isset( $sel->star_rating ) ? (int) $sel->star_rating : ( $idx <= $included ? 1 : 2 );
-            $type   = $star === 1 ? 'Included' : 'Extra (+$' . self::UPSELL_PRICE_PER_PHOTO . ' TTD)';
+            $type   = $star === 1 ? 'Included' : 'Extra';
             $lines[] = '"' . str_replace( '"', '""', $sel->filename ) . '",' . $star . ',' . $idx . ',"' . $type . '"';
         }
 
@@ -1431,7 +1543,7 @@ class TwellerFlow2_Culling {
 
         $packages = get_option( 'tweller_flow_2_packages', array() );
         $pkg      = $packages[ $session->package_type ] ?? array();
-        $included = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
+        $included = TwellerFlow2_Studio::pricing( $session )['included'];
 
         // Create temporary zip file
         $temp_zip = tempnam( sys_get_temp_dir(), 'xmp_' );
@@ -1495,22 +1607,31 @@ class TwellerFlow2_Culling {
 
     // ── Selection Confirmation Email ───────────────────
 
-    public static function send_selection_email( $session, $total_selected, $included, $extra_count, $extra_cost_ttd ) {
+    public static function send_selection_email( $session, $total_selected, $included, $extra_count, $extra_cost_ttd, $tier = '' ) {
         if ( empty( $session->client_email ) ) return;
 
-        $banking    = get_option( 'tweller_flow_2_banking', '' );
-        $wipay_url  = get_option( 'tweller_flow_2_wipay_url', '' );
-        $packages   = get_option( 'tweller_flow_2_packages', array() );
-        $pkg        = $packages[ $session->package_type ] ?? array();
-        $pkg_name   = $pkg['name'] ?? ucfirst( $session->package_type );
+        $banking     = get_option( 'tweller_flow_2_banking', '' );
+        $pricing     = TwellerFlow2_Studio::pricing( $session );
+        $extras      = TwellerFlow2_Studio::extras_state( $session->id );
+        $pkg_name    = $pricing['package_name'];
         $tracker_url = TwellerFlow2_Notifications::get_tracker_url( $session->tracking_code );
+        $tier        = $tier !== '' ? $tier : $extras['tier'];
 
         $subject = "We've Received Your Photo Selections! 📸";
 
         $extra_section = '';
-        if ( $extra_count > 0 ) {
+        if ( $extras['amount'] > 0 ) {
+            $card_url = TwellerFlow2_Studio::extras_pay_url( $session );
+            if ( ! $card_url ) $card_url = (string) get_option( 'tweller_flow_2_wipay_url', '' );
             $payment_html = '';
-            if ( $banking ) {
+            if ( $extras['due'] > 0 && $card_url ) {
+                $payment_html .= "
+                    <div style='margin-bottom:16px;'>
+                        <strong style='display:block; color:#374151; margin-bottom:6px;'>Pay Online (Credit / Debit Card)</strong>"
+                        . TwellerFlow2_Notifications::email_button( $card_url, 'Pay ' . self::ttd( $extras['due'] ) . ' by card' ) . "
+                    </div>";
+            }
+            if ( $extras['due'] > 0 && $banking ) {
                 $banking_escaped = nl2br( esc_html( $banking ) );
                 $payment_html .= "
                     <div style='margin-bottom:16px;'>
@@ -1520,69 +1641,52 @@ class TwellerFlow2_Culling {
                         </div>
                     </div>";
             }
-            if ( $wipay_url ) {
-                // Brand gold button via the shared helper — this was a
-                // hard-coded blue anchor that ignored the email design system.
-                $payment_html .= "
-                    <div style='margin-bottom:16px;'>
-                        <strong style='display:block; color:#374151; margin-bottom:6px;'>Pay Online (Credit / Debit Card)</strong>"
-                        . TwellerFlow2_Notifications::email_button( $wipay_url, 'Pay via WiPay' ) . "
-                    </div>";
-            }
+            $what = $tier === 'bundle'
+                ? "<tr><td style='padding:6px 0;'>Every photo from your session</td><td style='padding:6px 0; text-align:right; color:#B0922F; font-weight:600;'>" . self::ttd( $extras['amount'] ) . "</td></tr>"
+                : "<tr><td style='padding:6px 0;'>Extra photos</td><td style='padding:6px 0; text-align:right; color:#B0922F; font-weight:600;'>{$extra_count} × " . self::ttd( $pricing['extra_each'] ) . "</td></tr>";
+            $paid_row = $extras['paid_amount'] > 0
+                ? "<tr><td style='padding:6px 0;'>Already paid</td><td style='padding:6px 0; text-align:right; font-weight:600;'>− " . self::ttd( $extras['paid_amount'] ) . "</td></tr>"
+                : '';
+            $due_label = $extras['due'] > 0 ? 'Amount Due' : 'Paid in full — thank you';
 
             $extra_section = "
-                <div style='background:#FEF9EC; border:1px solid #FCD34D; border-radius:10px; padding:20px 24px; margin:24px 0;'>
-                    <h3 style='margin:0 0 12px; color:#92400E; font-size:16px;'>Additional Photos Cost</h3>
+                <div style='background:#FBF7EC; border:1px solid #E7D7A6; border-radius:10px; padding:20px 24px; margin:24px 0;'>
+                    <h3 style='margin:0 0 12px; color:#1A1A1A; font-size:16px;'>Your Extra Photos</h3>
                     <table style='width:100%; border-collapse:collapse; font-size:14px; color:#374151;'>
-                        <tr>
-                            <td style='padding:6px 0;'>Photos in your package</td>
-                            <td style='padding:6px 0; text-align:right; font-weight:600;'>{$included}</td>
-                        </tr>
-                        <tr>
-                            <td style='padding:6px 0;'>Photos you selected</td>
-                            <td style='padding:6px 0; text-align:right; font-weight:600;'>{$total_selected}</td>
-                        </tr>
-                        <tr>
-                            <td style='padding:6px 0;'>Extra photos</td>
-                            <td style='padding:6px 0; text-align:right; color:#D97706; font-weight:600;'>{$extra_count} × \$" . self::UPSELL_PRICE_PER_PHOTO . " TTD</td>
-                        </tr>
-                        <tr style='border-top:2px solid #FCD34D;'>
-                            <td style='padding:10px 0 0; font-size:16px; font-weight:700; color:#92400E;'>Additional Amount Due</td>
-                            <td style='padding:10px 0 0; text-align:right; font-size:18px; font-weight:700; color:#92400E;'>\${$extra_cost_ttd} TTD</td>
+                        <tr><td style='padding:6px 0;'>Photos in your package</td><td style='padding:6px 0; text-align:right; font-weight:600;'>{$included}</td></tr>
+                        <tr><td style='padding:6px 0;'>Photos you chose</td><td style='padding:6px 0; text-align:right; font-weight:600;'>{$total_selected}</td></tr>
+                        {$what}
+                        {$paid_row}
+                        <tr style='border-top:2px solid #E7D7A6;'>
+                            <td style='padding:10px 0 0; font-size:16px; font-weight:700; color:#1A1A1A;'>{$due_label}</td>
+                            <td style='padding:10px 0 0; text-align:right; font-size:18px; font-weight:700; color:#1A1A1A;'>" . ( $extras['due'] > 0 ? self::ttd( $extras['due'] ) : '' ) . "</td>
                         </tr>
                     </table>
-                </div>
+                </div>" . ( $payment_html ? "
                 <div style='margin:20px 0;'>
                     <h3 style='font-size:16px; color:#111827; margin:0 0 14px;'>How to Pay</h3>
                     {$payment_html}
                     <p style='font-size:13px; color:#6B7280; margin-top:8px;'>Please use your shoot code <strong>{$session->tracking_code}</strong> as a reference when paying.</p>
-                </div>";
+                </div>" : '' );
         }
 
         $next_steps = "<div style='background:#F8FAFC; border-radius:10px; padding:20px 24px; margin:24px 0;'>
                 <h3 style='font-size:15px; color:#374151; margin:0 0 10px;'>What Happens Next?</h3>
                 <ol style='margin:0; padding-left:20px; font-size:14px; color:#374151; line-height:2;'>
-                    <li>Our team reviews your selections</li>
-                    <li>We begin retouching your photos with care</li>
-                    <li>Your gallery will be ready for download</li>
-                    <li>You'll receive an email the moment it's live</li>
+                    <li>We retouch the photos you chose</li>
+                    <li>Your gallery goes live for download</li>
+                    <li>You'll receive an email the moment it's ready</li>
                 </ol>
             </div>";
         $track_button = TwellerFlow2_Notifications::email_button_row( $tracker_url, 'Track My Session' );
 
         $body = "
             <h2 style='color:#111827; font-size:22px; margin:0 0 8px;'>Thank you, {$session->client_name}! 🎉</h2>
-            <p style='color:#6B7280; font-size:15px; margin:0 0 24px;'>We've received your photo selections and we're excited to start editing!</p>
+            <p style='color:#6B7280; font-size:15px; margin:0 0 24px;'>We've received your photo choices and we're excited to start editing.</p>
 
             <div style='background:#F0FDF4; border:1px solid #BBF7D0; border-radius:10px; padding:20px 24px; margin-bottom:24px;'>
-                <div style='display:flex; align-items:center; margin-bottom:12px;'>
-                    <span style='font-size:28px; margin-right:12px;'>📸</span>
-                    <div>
-                        <div style='font-size:18px; font-weight:700; color:#15803D;'>{$total_selected} Photos Selected</div>
-                        <div style='font-size:13px; color:#16A34A;'>{$pkg_name} package &mdash; {$included} photos included</div>
-                    </div>
-                </div>
-                <p style='margin:0; font-size:14px; color:#166534;'>Our editing team will get started on your photos right away. We can't wait for you to see them!</p>
+                <div style='font-size:18px; font-weight:700; color:#15803D;'>{$total_selected} Photos Chosen</div>
+                <div style='font-size:13px; color:#16A34A;'>{$pkg_name} &mdash; {$included} photos included</div>
             </div>
 
             {$extra_section}

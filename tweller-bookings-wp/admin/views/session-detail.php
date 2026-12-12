@@ -78,6 +78,9 @@
                 <a href="<?php echo esc_url( $wa_link ); ?>" target="_blank" class="tf2-btn tf2-btn--whatsapp tf2-btn--sm">WhatsApp</a>
             <?php endif; ?>
             <a href="<?php echo esc_url( $tracker_url ); ?>" target="_blank" class="tf2-btn tf2-btn--secondary tf2-btn--sm">Client View</a>
+            <?php if ( class_exists( 'TwellerFlow2_Clients' ) && $session->client_email ) : ?>
+                <a href="<?php echo esc_url( TwellerFlow2_Clients::url( $session->client_email ) ); ?>" class="tf2-btn tf2-btn--secondary tf2-btn--sm">Client perks &amp; history</a>
+            <?php endif; ?>
             <?php if ( $tf2_book_link ) : ?>
                 <button type="button" class="tf2-btn tf2-btn--secondary tf2-btn--sm" title="<?php echo esc_attr( $tf2_book_link ); ?>"
                     onclick="navigator.clipboard.writeText(<?php echo esc_attr( wp_json_encode( $tf2_book_link ) ); ?>); this.textContent='Link copied!';">Copy booking link</button>
@@ -276,6 +279,14 @@
                             <span class="tf2-client-info__label">Email</span>
                             <span class="tf2-client-info__value"><?php echo esc_html( $session->client_email ?: '—' ); ?></span>
                         </div>
+                        <?php if ( class_exists( 'TwellerFlow2_Referrals' ) && TwellerFlow2_Referrals::on() && $session->client_email && ( $tf2_snap = TwellerFlow2_Referrals::ensure_member( $session->client_email, $session->client_name ) ) ) : ?>
+                        <div class="tf2-client-info__item">
+                            <span class="tf2-client-info__label">Snap Link</span>
+                            <span class="tf2-client-info__value"><a href="<?php echo esc_url( TwellerFlow2_Referrals::link( $tf2_snap ) ); ?>" target="_blank" rel="noopener"><?php echo esc_html( TwellerFlow2_Referrals::short_link( $tf2_snap ) ); ?></a>
+                                <button type="button" class="button button-small tf2-copy" data-copy="<?php echo esc_attr( TwellerFlow2_Referrals::link( $tf2_snap ) ); ?>">Copy</button></span>
+                        </div>
+                        <?php include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/partials/copy-js.php'; ?>
+                        <?php endif; ?>
                         <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Phone</span>
                             <span class="tf2-client-info__value"><?php echo esc_html( $session->client_phone ?: '—' ); ?></span>
@@ -544,6 +555,9 @@
                     <?php endif; ?>
                 </div>
             </div>
+
+            <!-- Backdrop edits: which backdrop for which photo, and the editing brief -->
+            <?php if ( class_exists( 'TwellerFlow2_Backdrop_Edits' ) ) { echo TwellerFlow2_Backdrop_Edits::admin_card( $session ); /* phpcs:ignore */ if ( TwellerFlow2_Backdrop_Edits::plan_for( $session ) ) include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/partials/copy-js.php'; } ?>
         </div>
 
         <!-- Right Column -->
@@ -685,7 +699,9 @@
                             <div class="tf2-client-info__item">
                                 <span class="tf2-client-info__label">Upsell</span>
                                 <span class="tf2-client-info__value" style="color:#6366F1; font-weight:600;">
-                                    +<?php echo $culling['upsell']['tier'] ?: 'All'; ?> photos — $<?php echo $culling['upsell']['price']; ?>
+                                    <?php $tf2_ex = TwellerFlow2_Studio::extras_state( $session->id ); ?>
+                                    <?php echo $tf2_ex['tier'] === 'bundle' ? 'Every photo' : ( (int) $tf2_ex['extra_count'] . ' extra' ); ?> — TT$<?php echo esc_html( number_format( $tf2_ex['amount'], 2 ) ); ?>
+                                    <?php echo $tf2_ex['paid'] ? ' · paid' . ( $tf2_ex['paid_method'] ? ' (' . esc_html( $tf2_ex['paid_method'] ) . ')' : '' ) : ( $tf2_ex['paid_amount'] > 0 ? ' · TT$' . esc_html( number_format( $tf2_ex['due'], 2 ) ) . ' still due' : ' · not paid yet' ); ?>
                                 </span>
                             </div>
                         <?php endif; ?>
@@ -806,8 +822,10 @@
                 <?php elseif ( $culling_summary['upsell'] && $culling_summary['upsell']['extra_count'] > 0 ) : ?>
                     <div style="background:#FEF9EC; border:1px solid #FCD34D; border-radius:8px; padding:12px 16px; font-size:13px;">
                         <strong style="color:#92400E;">Extra photos:</strong>
-                        <?php echo $culling_summary['upsell']['extra_count']; ?> × $<?php echo $culling_summary['upsell']['price_each']; ?> TTD
-                        = <strong style="color:#92400E;">$<?php echo $culling_summary['upsell']['total_price']; ?> TTD additional</strong>
+                        <?php $tf2_ex = TwellerFlow2_Studio::extras_state( $session->id ); ?>
+                        <?php echo $tf2_ex['tier'] === 'bundle' ? 'every photo' : ( (int) $tf2_ex['extra_count'] . ' × TT$' . esc_html( number_format( $tf2_ex['price_each'], 2 ) ) ); ?>
+                        = <strong style="color:#92400E;">TT$<?php echo esc_html( number_format( $tf2_ex['amount'], 2 ) ); ?> additional</strong>
+                        <?php echo $tf2_ex['paid'] ? '· <strong style="color:#15803D;">paid</strong>' : ''; ?>
                     </div>
                 <?php endif; ?>
 

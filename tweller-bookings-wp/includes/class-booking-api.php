@@ -182,6 +182,49 @@ class TwellerFlow2_Booking_API {
         ));
     }
 
+    /**
+     * Transport fee for shoots away from the studio outside the central area.
+     * Edited at Tweller Bookings → Christmas Page (applies to every booking).
+     */
+    public static function transport() {
+        $t = get_option( 'tweller_flow_2_transport', array() );
+        return wp_parse_args( is_array( $t ) ? $t : array(), array(
+            'enabled' => 1,
+            'fee'     => 60,
+            'area'    => 'beyond Couva in the south, Curepe in the north, Macoya in the east or San Juan in the west',
+            // Central area (no fee), one "lat,lng" per line, drawn on the map.
+            'polygon' => implode( "\n", array(
+                '10.660,-61.460', '10.660,-61.372', '10.600,-61.360', '10.520,-61.345', '10.440,-61.365',
+                '10.395,-61.385', '10.395,-61.480', '10.500,-61.485', '10.600,-61.470',
+            ) ),
+        ) );
+    }
+
+    /** The central area as [[lat, lng], …]. */
+    public static function central_polygon() {
+        $pts = array();
+        foreach ( preg_split( '/\r\n|\r|\n/', (string) self::transport()['polygon'] ) as $line ) {
+            if ( preg_match( '/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/', $line, $m ) ) $pts[] = array( (float) $m[1], (float) $m[2] );
+        }
+        return count( $pts ) >= 3 ? $pts : array();
+    }
+
+    /** Ray-casting point-in-polygon. */
+    public static function in_central_area( $lat, $lng ) {
+        $poly = self::central_polygon();
+        if ( ! $poly ) return true; // no area configured: never charge
+        $in = false;
+        for ( $i = 0, $j = count( $poly ) - 1; $i < count( $poly ); $j = $i++ ) {
+            list( $yi, $xi ) = $poly[ $i ];
+            list( $yj, $xj ) = $poly[ $j ];
+            if ( ( $yi > $lat ) !== ( $yj > $lat ) && $lng < ( $xj - $xi ) * ( $lat - $yi ) / ( ( $yj - $yi ) ?: 1e-12 ) + $xi ) $in = ! $in;
+        }
+        return $in;
+    }
+
+    /** Set while POST /book creates its session (for booking alerts). */
+    public static $public_booking = false;
+
     /** A configured session-type key, or '' — never free text from the client. */
     private static function valid_session_type( $key ) {
         $key   = sanitize_key( (string) $key );
@@ -203,6 +246,12 @@ class TwellerFlow2_Booking_API {
             return new WP_Error( 'invalid_package', 'Invalid package selected.', array( 'status' => 400 ) );
         }
 
+        // Limited-spots pricing: each full batch of bookings can raise the price
+        // (set on the Limited Spots page). Decided here, never by the browser.
+        if ( class_exists( 'TwellerFlow2_Scarcity' ) ) {
+            $package['price'] = (float) $package['price'] + TwellerFlow2_Scarcity::price_add( self::valid_session_type( $data['session_type'] ?? '' ) );
+        }
+
         // Image-use consent: privacy fee if declined, next-session discount
         // (banked from a prior "unlimited" choice) applied to the total here.
         $client_email = sanitize_email( $data['client_email'] );
@@ -211,6 +260,97 @@ class TwellerFlow2_Booking_API {
         if ( class_exists( 'TwellerFlow2_Image_Consent' ) ) {
             $consent = TwellerFlow2_Image_Consent::sanitize_choice( $data['image_consent'] ?? 'limited' );
             $pricing = TwellerFlow2_Image_Consent::price_booking( $package['price'], $consent, $client_email );
+        }
+
+        // Coupon: a discount on the session price (not the transport fee).
+        // Checked and priced here; the use is counted just before the booking
+        // is created, and given back if that fails.
+        $coupon_code = '';
+        $coupon_off  = 0.0;
+        $coupon_note = '';
+        $snap_member = null;
+        if ( ! empty( $data['coupon_code'] ) && class_exists( 'TwellerFlow2_Referrals' ) && class_exists( 'TwellerFlow2_Coupons' )
+            && ! TwellerFlow2_Coupons::get( $data['coupon_code'] ) && TwellerFlow2_Referrals::get( $data['coupon_code'] ) ) {
+            // Snap It Forward: a friend's discount on their first session.
+            $snap_member = TwellerFlow2_Referrals::get( $data['coupon_code'] );
+            $snap_err    = TwellerFlow2_Referrals::error( $snap_member, $client_email );
+            if ( $snap_err ) return new WP_Error( 'coupon', $snap_err, array( 'status' => 400 ) );
+            $coupon_off = min( TwellerFlow2_Referrals::friend_discount( (float) $package['price'] ), max( 0.0, (float) $pricing['total'] ) );
+            if ( $coupon_off > 0 ) {
+                $pricing['total'] = round( $pricing['total'] - $coupon_off, 2 );
+                $coupon_note      = 'Snap It Forward (' . $snap_member['name'] . ', ' . $snap_member['code'] . '): -TT$' . number_format( $coupon_off, 2 );
+            } else {
+                $snap_member = null;
+            }
+        } elseif ( ! empty( $data['coupon_code'] ) && class_exists( 'TwellerFlow2_Coupons' ) ) {
+            if ( TwellerFlow2_Coupons::guess_blocked() ) return TwellerFlow2_Coupons::guess_error();
+            $cp     = TwellerFlow2_Coupons::get( $data['coupon_code'] );
+            $cp_err = TwellerFlow2_Coupons::error( $cp, sanitize_key( $data['package_type'] ), self::valid_session_type( $data['session_type'] ?? '' ), $client_email, (float) $package['price'] );
+            if ( $cp_err ) {
+                TwellerFlow2_Coupons::guess_failed();
+                return new WP_Error( 'coupon', $cp_err, array( 'status' => 400 ) );
+            }
+            $coupon_off = min( TwellerFlow2_Coupons::discount_for( $cp, (float) $package['price'] ), max( 0.0, (float) $pricing['total'] ) );
+            if ( $coupon_off > 0 ) {
+                $coupon_code      = $cp['code'];
+                $pricing['total'] = round( $pricing['total'] - $coupon_off, 2 );
+                $coupon_note      = 'Coupon ' . $coupon_code . ': -TT$' . number_format( $coupon_off, 2 );
+            }
+        }
+
+        // Backdrops (Christmas scenes, own decor…): the main one is included;
+        // each extra digital backdrop is TT$50 (an early-bird booking's first
+        // extra is free); a custom-backdrop idea is noted for a quote. Priced
+        // here, never by the browser, and noted at the top of the booking.
+        $backdrop_note = '';
+        $backdrop_plan = null;
+        $session_key   = self::valid_session_type( $data['session_type'] ?? '' );
+        $bd_cfg        = TwellerFlow2_Booking_Shortcode::backdrops()[ $session_key ] ?? null;
+        if ( $bd_cfg && ! empty( $bd_cfg['choices'] ) && class_exists( 'TwellerFlow2_Backdrop_Edits' ) ) {
+            $extras = isset( $data['backdrop_extras'] ) && is_array( $data['backdrop_extras'] ) ? $data['backdrop_extras'] : array_filter( array( $data['backdrop_extra'] ?? '' ) );
+            $bd = TwellerFlow2_Backdrop_Edits::from_booking( $session_key, $data['backdrop'] ?? '', $extras, $data['custom_backdrop'] ?? '', ! empty( $bd_cfg['extra'] ) );
+            if ( is_wp_error( $bd ) ) return $bd;
+            list( $backdrop_plan, $bd_fee, $backdrop_note ) = $bd;
+            if ( $bd_fee > 0 ) {
+                $pricing['backdrops'] = $bd_fee;
+                $pricing['total']     = round( $pricing['total'] + $bd_fee, 2 );
+            }
+        }
+
+        // Where the shoot is: away from the studio and outside the central
+        // area adds the transport fee (after any discount — it is a cost,
+        // not part of the session price).
+        // The fee is decided here from the pinned point, never by the browser.
+        $transport = self::transport();
+        $location  = sanitize_key( $data['shoot_location'] ?? '' );
+        $location_note = '';
+        $location_text = '';
+        if ( ! empty( $transport['enabled'] ) ) {
+            if ( $location === 'studio' ) {
+                $location_note = 'Location: In studio';
+                $location_text = 'In studio';
+            } elseif ( $location === 'location' ) {
+                $lat = isset( $data['shoot_lat'] ) ? (float) $data['shoot_lat'] : 0;
+                $lng = isset( $data['shoot_lng'] ) ? (float) $data['shoot_lng'] : 0;
+                // Trinidad & Tobago, generously
+                if ( $lat < 10.0 || $lat > 11.4 || $lng < -62.0 || $lng > -60.4 ) {
+                    return new WP_Error( 'shoot_location', 'Please pin your shoot location on the map.', array( 'status' => 400 ) );
+                }
+                $addr    = substr( sanitize_text_field( $data['shoot_address'] ?? '' ), 0, 200 );
+                $inside  = self::in_central_area( $lat, $lng );
+                $map     = sprintf( 'https://www.google.com/maps?q=%.6f,%.6f', $lat, $lng );
+                $location_text = ( $addr ?: sprintf( '%.5f, %.5f', $lat, $lng ) );
+                $location_note = 'Location: ' . $location_text . ( $inside ? ' (central area)' : ' (outside central area)' );
+                if ( ! $inside && (float) $transport['fee'] > 0 ) {
+                    $pricing['transport'] = (float) $transport['fee'];
+                    $pricing['total']     = round( $pricing['total'] + (float) $transport['fee'], 2 );
+                    $location_note       .= ' +TT$' . number_format( (float) $transport['fee'], 0 ) . ' transport';
+                }
+                $location_note .= "\nMap: " . $map;
+                $location_text .= ' — ' . $map;
+            } else {
+                return new WP_Error( 'shoot_location', 'Please tell us where your shoot will be.', array( 'status' => 400 ) );
+            }
         }
 
         // Gift card: taken off the card up front (atomically, so two bookings
@@ -234,6 +374,8 @@ class TwellerFlow2_Booking_API {
             }
         }
 
+        $client_notes = sanitize_textarea_field( $data['notes'] ?? '' );
+
         $session_data = array(
             'client_name' => sanitize_text_field( $data['client_name'] ),
             'client_email' => $client_email,
@@ -243,8 +385,9 @@ class TwellerFlow2_Booking_API {
             'attribution'  => TwellerFlow2_Booking_Links::sanitize_attribution( $data['attribution'] ?? array() ),
             'session_date' => sanitize_text_field( $data['session_date'] ),
             'session_time' => sanitize_text_field( $data['session_time'] ),
-            'location' => sanitize_text_field( $data['location'] ?? '' ),
-            'notes' => sanitize_textarea_field( $data['notes'] ?? '' ),
+            'location' => $location_text !== '' ? $location_text : sanitize_text_field( $data['location'] ?? '' ),
+            'notes' => trim( implode( "\n", array_filter( array( $location_note, $backdrop_note, $coupon_note ) ) ) . ( ( $location_note || $backdrop_note || $coupon_note ) && $client_notes ? "\n\n" : '' ) . $client_notes ),
+            'backdrop' => $backdrop_note,
             'payment_status' => 'pending',
             'deposit_amount' => $gift_take, // gift card, if any; bank transfer / card to follow
             'total_amount' => $pricing['total'],
@@ -255,7 +398,20 @@ class TwellerFlow2_Booking_API {
             'skip_notifications' => $gift_take > 0,
         );
 
+        // Count the coupon use now (it may have run out since the check above).
+        if ( $coupon_code !== '' && ! TwellerFlow2_Coupons::redeem( $coupon_code ) ) {
+            if ( $gift_take > 0 ) {
+                $gc = TwellerFlow2_Gift_Cards::get_by_code( $gift_code );
+                if ( $gc ) TwellerFlow2_Gift_Cards::credit( $gc->id, $gift_take, 'Refunded — booking not completed' );
+            }
+            return new WP_Error( 'coupon', 'That coupon has already been used.', array( 'status' => 400 ) );
+        }
+
+        self::$public_booking = true;
         $session_id = TwellerFlow2_Session::create( $session_data );
+        self::$public_booking = false;
+
+        if ( ! $session_id && $coupon_code !== '' ) TwellerFlow2_Coupons::release( $coupon_code );
 
         if ( ! $session_id ) {
             if ( $gift_take > 0 ) {
@@ -263,6 +419,36 @@ class TwellerFlow2_Booking_API {
                 if ( $gc ) TwellerFlow2_Gift_Cards::credit( $gc->id, $gift_take, 'Refunded — booking could not be created' );
             }
             return new WP_Error( 'create_failed', 'Could not create booking.', array( 'status' => 500 ) );
+        }
+
+        if ( $backdrop_plan ) TwellerFlow2_Backdrop_Edits::save_plan( $session_id, $backdrop_plan );
+
+        // The invoice the client sees on the payment step: the same lines the
+        // price above was built from.
+        if ( class_exists( 'TwellerFlow2_Invoice' ) ) {
+            $types = get_option( 'tweller_flow_2_session_types', array() );
+            $lines = array( array( 'label' => trim( ( $package['name'] ?? 'Photo' ) . ' session' ), 'sub' => $types[ $session_data['session_type'] ]['name'] ?? '', 'amount' => (float) $package['price'] ) );
+            if ( ! empty( $pricing['fee'] ) )      $lines[] = array( 'label' => 'Privacy fee', 'amount' => (float) $pricing['fee'] );
+            if ( ! empty( $pricing['discount'] ) ) $lines[] = array( 'label' => 'Thank-you discount', 'sub' => 'For sharing your photos last time (' . ( class_exists( 'TwellerFlow2_Image_Consent' ) ? TwellerFlow2_Image_Consent::next_discount_label() : '' ) . ')', 'amount' => -(float) $pricing['discount'] );
+            if ( $coupon_off > 0 ) $lines[] = array( 'label' => $snap_member ? 'Snap It Forward' : 'Coupon ' . $coupon_code, 'sub' => $snap_member ? 'Shared by ' . $snap_member['name'] : '', 'amount' => -$coupon_off );
+            if ( $backdrop_plan ) {
+                $bd_n = function ( $k ) use ( $backdrop_plan ) { $c = TwellerFlow2_Backdrop_Edits::catalogue( $backdrop_plan['session_type'] ); return $c[ $k ]['name'] ?? $k; };
+                if ( $backdrop_plan['free'] !== '' ) $lines[] = array( 'label' => 'Early bird backdrop', 'sub' => $bd_n( $backdrop_plan['free'] ), 'amount' => 0, 'text' => 'Free' );
+                if ( $backdrop_plan['paid'] ) $lines[] = array( 'label' => count( $backdrop_plan['paid'] ) === 1 ? 'Extra backdrop' : 'Extra backdrops × ' . count( $backdrop_plan['paid'] ), 'sub' => implode( ', ', array_map( $bd_n, $backdrop_plan['paid'] ) ), 'amount' => (float) $backdrop_plan['fee'] );
+                if ( $backdrop_plan['custom'] !== '' ) $lines[] = array( 'label' => 'Custom backdrop', 'sub' => 'We\'ll send you a quote', 'amount' => 0, 'text' => 'To quote' );
+            }
+            if ( ! empty( $pricing['transport'] ) ) $lines[] = array( 'label' => 'Transport', 'sub' => 'Outside the central area', 'amount' => (float) $pricing['transport'] );
+            TwellerFlow2_Invoice::save( $session_id, array( 'lines' => $lines, 'gift' => $gift_take, 'gift_code' => $gift_take > 0 ? $gift_code : '', 'created' => current_time( 'mysql' ) ) );
+        }
+
+        if ( $snap_member ) {
+            TwellerFlow2_Referrals::record_booking( $snap_member, $session_id, $session_data['client_name'], $client_email, $coupon_off );
+            TwellerFlow2_Session::record_stage_history( $session_id, 'booked', 0, 'Snap It Forward: shared by ' . $snap_member['name'] . ' (' . $snap_member['code'] . ') — TT$' . number_format( $coupon_off, 2 ) . ' off' );
+        }
+
+        if ( $coupon_code !== '' ) {
+            TwellerFlow2_Coupons::record( $coupon_code, $session_id, $session_data['client_name'], $session_data['package_type'], $session_data['session_type'], $coupon_off, $pricing['total'] );
+            TwellerFlow2_Session::record_stage_history( $session_id, 'booked', 0, 'Coupon ' . $coupon_code . ' applied — TT$' . number_format( $coupon_off, 2 ) . ' off' );
         }
 
         if ( $gift_take > 0 ) {
@@ -277,6 +463,12 @@ class TwellerFlow2_Booking_API {
                 TwellerFlow2_Notifications::on_stage_change( $session_id, 'booked' );
             }
             TwellerFlow2_Notifications::notify_studio_new_booking( $session_id );
+        }
+
+        // Fully covered by a code (a giveaway prize): nothing to pay, so the
+        // booking is confirmed straight away (confirmation email + calendar).
+        if ( $gift_take <= 0 && (float) $pricing['total'] <= 0 && ( $coupon_code !== '' || $snap_member ) ) {
+            TwellerFlow2_Session::verify_receipt( $session_id, 'approve', 0 );
         }
 
         // Record the consent choice and settle the client-level credits: a
@@ -294,6 +486,11 @@ class TwellerFlow2_Booking_API {
 
         $session = TwellerFlow2_Session::get( $session_id );
 
+        // Server half of the browser's Lead (same event ID → Meta counts one).
+        if ( class_exists( 'TwellerFlow2_Meta_Events' ) && ! empty( $data['event_id'] ) ) {
+            TwellerFlow2_Meta_Events::booking_lead( $session_id, $data['event_id'] );
+        }
+
         // The single welcome email (payment details + calendar hold attached)
         // is sent by TwellerFlow2_Session::create() — nothing extra here.
 
@@ -302,6 +499,7 @@ class TwellerFlow2_Booking_API {
             'session_id' => $session_id,
             'tracking_code' => $session->tracking_code,
             'gift_applied' => $gift_take,
+            'coupon_applied' => $coupon_off,
         ) );
     }
 

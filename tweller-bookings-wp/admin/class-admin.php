@@ -311,7 +311,11 @@ class TwellerFlow2_Admin {
                     'members'   => intval( $row['members'] ?? 1 ),
                     'price'     => floatval( $row['price'] ?? 0 ),
                     'old_price' => floatval( $row['old_price'] ?? 0 ),
+                    'badge'     => substr( sanitize_text_field( $row['badge'] ?? '' ), 0, 30 ),
                     'features'  => array_values( $features ),
+                    // Tweller Studio: extra-photo sales in the culling portal
+                    'extra_price'      => max( 0, floatval( $row['extra_price'] ?? TwellerFlow2_Studio::DEFAULT_EXTRA_PRICE ) ),
+                    'all_photos_price' => max( 0, floatval( $row['all_photos_price'] ?? 0 ) ),
                 );
             }
 

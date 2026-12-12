@@ -111,6 +111,10 @@ management endpoints: `/automation/overview`, `/automation/session/{code}`,
 scripts/build-apk.sh
 ```
 
+Every build is signed with the committed key in `mobile/signing/`, so an APK
+installs as an update over any earlier one (an app signed by a different key,
+e.g. Android Studio's debug key, must be uninstalled once first).
+
 Installs JDK 17 + the Android SDK if missing (needs `dl.google.com`), syncs,
 builds a sideloadable debug-signed APK to `dist/tweller-bookings-<version>.apk`
 and prints its versionName/versionCode. `scripts/patch-android.js` stamps

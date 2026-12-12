@@ -48,7 +48,26 @@ function patchVersion() {
     if (!/versionCode \d+/.test(out) || !out.includes('versionName "' + versionName + '"')) {
         console.error('[patch-android] could not find versionCode/versionName in build.gradle.'); process.exit(1);
     }
-    fs.writeFileSync(GRADLE, out, 'utf8');
+    let signed = out;
+    if (!signed.includes('tweller-bookings.keystore')) {
+        // Fixed signing key (mobile/signing/) so every build, from any machine,
+        // installs as an update over the previous one. Applied to debug + release.
+        signed = signed.replace(/\n\s*buildTypes \{/, `
+    signingConfigs {
+        tweller {
+            storeFile file('../../signing/tweller-bookings.keystore')
+            storePassword 'tweller-bookings'
+            keyAlias 'tweller'
+            keyPassword 'tweller-bookings'
+        }
+    }
+    buildTypes {
+        debug { signingConfig signingConfigs.tweller }`);
+        signed = signed.replace(/(release \{\s*)/, '$1signingConfig signingConfigs.tweller\n            ');
+        if (!signed.includes('signingConfigs.tweller')) { console.error('[patch-android] could not add signing config.'); process.exit(1); }
+        console.log('[patch-android] build.gradle -> fixed signing key (signing/tweller-bookings.keystore)');
+    }
+    fs.writeFileSync(GRADLE, signed, 'utf8');
     console.log('[patch-android] build.gradle -> versionName ' + versionName + ', versionCode ' + versionCode);
 }
 patchVersion();

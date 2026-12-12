@@ -42,7 +42,8 @@
         exported:  { label: 'Exported',        pill: 'blue' },
         uploading: { label: 'Uploading',       pill: 'blue' },
         uploaded:  { label: 'Gallery ready',   pill: 'blue' },
-        delivered: { label: 'Delivered',       pill: 'green' }
+        delivered: { label: 'Delivered',       pill: 'green' },
+        cancelled: { label: 'Cancelled',       pill: 'red' }
     };
     var PAY_META = {
         pending:   { label: 'Unpaid',        pill: 'red' },
@@ -468,7 +469,8 @@
         { key: 'culling',   label: 'Choosing' },
         { key: '_editing',  label: 'Editing' },
         { key: 'uploaded',  label: 'Gallery ready' },
-        { key: 'delivered', label: 'Delivered' }
+        { key: 'delivered', label: 'Delivered' },
+        { key: 'cancelled', label: 'Cancelled' }
     ];
     var EDITING_KEYS = ['imported', 'culled', 'editing', 'edited', 'exporting', 'exported', 'uploading'];
 
@@ -544,7 +546,7 @@
                 if (f.stage === '_editing') {
                     if (EDITING_KEYS.indexOf(s.current_stage) === -1) return false;
                 } else if (f.stage === '_active') {
-                    if (s.current_stage === 'delivered') return false;
+                    if (s.current_stage === 'delivered' || s.current_stage === 'cancelled') return false;
                 } else if (f.stage && s.current_stage !== f.stage) return false;
                 if (!q) return true;
                 return (s.client_name || '').toLowerCase().indexOf(q) !== -1 ||
@@ -681,6 +683,8 @@
             infoRow(ICONS.users, 'People', s.members_count > 1 ? s.members_count + ' people' : null)
         ].forEach(function (r) { if (r) contact.appendChild(r); });
         wrap.appendChild(contact);
+
+        wrap.appendChild(buildScheduleCard(s, code));
 
         // Payment — figures come from the server so the app never recomputes.
         var payInfo = d.payment || {
@@ -970,6 +974,94 @@
 
         view.innerHTML = '';
         view.appendChild(screen);
+    }
+
+    // ── Reschedule / cancel ──────────────────────────────────────
+    // The server moves (or removes) the Google Calendar event itself; the
+    // reply says whether that worked, and that is what the toast reports.
+    function calendarNote(r) {
+        return (r && r.calendar && r.calendar.message) ? ' ' + r.calendar.message : '';
+    }
+
+    function buildScheduleCard(s, code) {
+        var hasEmail = !!s.client_email;
+        var card = el('<div class="card"><div class="card__title">Booking</div></div>');
+
+        if (s.current_stage === 'cancelled') {
+            card.appendChild(el('<p class="hint" style="margin-top:0;">This session is cancelled. Its time slot is open again and it is off your Google Calendar.</p>'));
+            var back = el('<button class="btn btn--ghost btn--sm">Reinstate session</button>');
+            back.addEventListener('click', async function () {
+                if (!confirm('Reinstate ' + s.client_name + '\'s session on ' + fmtDate(s.session_date) + '? It goes back on your Google Calendar.')) return;
+                back.disabled = true;
+                try {
+                    var r = await TwellerApi.reinstateSession(code);
+                    toast('Session reinstated.' + calendarNote(r), 5000);
+                    renderSession(code);
+                } catch (e) { back.disabled = false; toast('Could not reinstate: ' + e.message, 5000); }
+            });
+            card.appendChild(back);
+            return card;
+        }
+
+        var form = el(
+            '<div style="display:none;">' +
+                '<div class="field"><label>New date</label><input type="date" class="rs-date" value="' + esc(s.session_date || '') + '"></div>' +
+                '<div class="field"><label>New time (leave empty for all day)</label><input type="time" class="rs-time" value="' + esc((s.session_time || '').slice(0, 5)) + '"></div>' +
+                (hasEmail ? '<label class="toggle"><input type="checkbox" class="rs-notify" checked><span>Email the client the new date &amp; time</span></label>' : '') +
+                '<div class="btn-row"><button class="btn btn--ghost btn--sm rs-cancel">Back</button><button class="btn btn--dark btn--sm rs-save">Save new date</button></div>' +
+            '</div>'
+        );
+        var btns = el('<div class="btn-row"><button class="btn btn--ghost btn--sm">Reschedule…</button><button class="btn btn--danger btn--sm">Cancel session…</button></div>');
+        var rsBtn = btns.children[0], cxBtn = btns.children[1];
+
+        rsBtn.addEventListener('click', function () { btns.style.display = 'none'; form.style.display = ''; });
+        form.querySelector('.rs-cancel').addEventListener('click', function () { form.style.display = 'none'; btns.style.display = ''; });
+        form.querySelector('.rs-save').addEventListener('click', async function () {
+            var btn = this;
+            var date = form.querySelector('.rs-date').value;
+            var time = form.querySelector('.rs-time').value;
+            var notifyEl = form.querySelector('.rs-notify');
+            var notify = notifyEl ? notifyEl.checked : false;
+            if (!date) { toast('Pick a date.'); return; }
+            if (date === s.session_date && time === (s.session_time || '').slice(0, 5)) { toast('That is the current date and time.'); return; }
+            btn.disabled = true;
+            btn.textContent = 'Saving…';
+            try {
+                var r = await TwellerApi.rescheduleSession(code, date, time, notify);
+                toast('Moved to ' + fmtDate(date) + (time ? ' · ' + fmtClock(time) : '') + '.' +
+                    calendarNote(r) + (r.emailed ? ' Client emailed.' : ''), 6000);
+                renderSession(code);
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = 'Save new date';
+                toast('Could not reschedule: ' + e.message, 5000);
+            }
+        });
+
+        async function doCancel(notify) {
+            var reason = '';
+            if (notify) {
+                reason = prompt('Optional note to include in the email to ' + s.client_name + ':', '');
+                if (reason === null) return;
+            }
+            cxBtn.disabled = true;
+            try {
+                var r = await TwellerApi.cancelSession(code, reason, notify);
+                toast(s.client_name + '\'s session cancelled.' + calendarNote(r) + (r.emailed ? ' Client emailed.' : ''), 6000);
+                renderSession(code);
+            } catch (e) { cxBtn.disabled = false; toast('Could not cancel: ' + e.message, 5000); }
+        }
+        cxBtn.addEventListener('click', function () {
+            var opts = [];
+            if (hasEmail) opts.push({ label: 'Cancel and email the client', cls: 'btn--danger', fn: function () { doCancel(true); } });
+            opts.push({ label: 'Cancel without emailing', cls: hasEmail ? 'btn--ghost' : 'btn--danger', fn: function () { doCancel(false); } });
+            opts.push({ label: 'Keep the session', cls: 'btn--ghost' });
+            sheet('Cancel ' + s.client_name + '\'s session on ' + fmtDate(s.session_date) + '? It comes off your Google Calendar and the slot opens up. Payments are not refunded automatically.', opts);
+        });
+
+        card.appendChild(btns);
+        card.appendChild(form);
+        return card;
     }
 
     function buildTimeline(d) {

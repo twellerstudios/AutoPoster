@@ -333,6 +333,32 @@ var TwellerApi = (function () {
     }
 
     /**
+     * Move a session to a new date/time. The server moves the Google
+     * Calendar event; notify=true also emails the client the new details.
+     * time '' = all day.
+     */
+    async function rescheduleSession(code, date, time, notify) {
+        try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
+        return postForm(base() + '/automation/session/' + encodeURIComponent(code) + '/update', {
+            session_date: date, session_time: time || '', notify: notify ? '1' : ''
+        });
+    }
+
+    /** Cancel a booking (keeps the record, frees the slot, removes the calendar event). */
+    async function cancelSession(code, reason, notify) {
+        try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
+        return postForm(base() + '/automation/session/' + encodeURIComponent(code) + '/cancel', {
+            reason: reason || '', notify: notify ? '1' : ''
+        });
+    }
+
+    /** Undo a cancellation — back to the stage it was at, calendar event re-created. */
+    async function reinstateSession(code) {
+        try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
+        return postForm(base() + '/automation/session/' + encodeURIComponent(code) + '/cancel', { undo: '1' });
+    }
+
+    /**
      * Approve or reject a client's bank-transfer receipt — the same action
      * the studio takes in wp-admin. On approve, `amount` is what was
      * received (deposit vs paid-in-full is decided server-side against the
@@ -483,6 +509,9 @@ var TwellerApi = (function () {
         cachedOverview: cachedOverview,
         advanceStage: advanceStage,
         updateSession: updateSession,
+        rescheduleSession: rescheduleSession,
+        cancelSession: cancelSession,
+        reinstateSession: reinstateSession,
         verifyReceipt: verifyReceipt,
         proofFilenames: proofFilenames,
         uploadProof: uploadProof,

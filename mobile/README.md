@@ -34,6 +34,13 @@ orders.
   Google Photos). Follows each client's sharing choice from booking: "do not
   post" blocks sharing, "up to 5" is counted across every post, already-posted
   photos are tagged.
+- **Reschedule / cancel** — on any session: **Reschedule…** picks a new date and
+  time (optionally emailing the client), and the Google Calendar event moves
+  with it. **Cancel session…** keeps the record but marks it cancelled, frees
+  the time slot on the booking page and removes the calendar event
+  (optionally emailing the client with a note). A cancelled session can be
+  **reinstated**, which puts it back at its old stage and on the calendar.
+  Payments are never refunded automatically.
 - **Print orders** — every order from client galleries and the public print
   page: items with thumbnails, totals, one-tap status updates (with optional
   customer email), and a copy-ready print list for the lab.
@@ -103,7 +110,8 @@ galleries and orders are all on the website), so a new phone just needs:
 
 Server requirements: Tweller Bookings WP **3.13.0+** (adds the mobile
 management endpoints: `/automation/overview`, `/automation/session/{code}`,
-`/automation/session/{code}/update`).
+`/automation/session/{code}/update`). Rescheduling and cancelling need
+**3.59.0+** (`/automation/session/{code}/cancel`, date/time on `/update`).
 
 ## Getting an APK without Android Studio (cloud / any Linux box)
 

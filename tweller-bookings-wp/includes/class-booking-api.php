@@ -258,7 +258,8 @@ class TwellerFlow2_Booking_API {
         $consent      = 'limited';
         $pricing      = array( 'total' => (float) $package['price'], 'fee' => 0.0, 'discount' => 0.0, 'discount_applied' => false );
         if ( class_exists( 'TwellerFlow2_Image_Consent' ) ) {
-            $consent = TwellerFlow2_Image_Consent::sanitize_choice( $data['image_consent'] ?? 'limited' );
+            // Only the choices currently offered — "share freely" can be off.
+            $consent = TwellerFlow2_Image_Consent::sanitize_booking_choice( $data['image_consent'] ?? 'limited' );
             $pricing = TwellerFlow2_Image_Consent::price_booking( $package['price'], $consent, $client_email );
         }
 
@@ -479,7 +480,7 @@ class TwellerFlow2_Booking_API {
             if ( ! empty( $pricing['discount_applied'] ) ) {
                 TwellerFlow2_Image_Consent::redeem_next_session_discount( $client_email );
             }
-            if ( $consent === TwellerFlow2_Image_Consent::UNLIMITED ) {
+            if ( $consent === TwellerFlow2_Image_Consent::UNLIMITED && TwellerFlow2_Image_Consent::share_freely_enabled() ) {
                 TwellerFlow2_Image_Consent::grant_next_session_discount( $client_email );
             }
         }

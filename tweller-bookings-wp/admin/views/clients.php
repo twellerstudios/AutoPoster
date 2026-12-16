@@ -280,6 +280,16 @@ $icon = function ( $k ) use ( $icons ) { return '<svg viewBox="0 0 24 24" aria-h
     <form class="tf2-cl__set" id="tf2-rewards" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
         <h2>Thank-you discount for sharing photos</h2>
         <p class="tf2-cl__note">Clients who choose "Share as many as you like" at booking get this off their next session. It's shown on the booking form, so a change applies to new promises and to clients who already have one waiting.</p>
+        <p style="margin:10px 0 4px;"><label style="display:flex; gap:8px; align-items:center; font-weight:600;">
+            <input type="checkbox" name="share_freely" value="1" <?php checked( $IC::share_freely_enabled() ); ?>>
+            Offer "Share as many as you like" with this discount on the booking form
+        </label></p>
+        <p class="tf2-cl__note" style="margin-top:0;">Off: clients only see <strong>Allow 1–5 images</strong> and <strong>Keep my session private</strong>, and no new discounts are given.</p>
+        <p style="margin:6px 0 4px;"><label style="display:flex; gap:8px; align-items:center;">
+            <input type="checkbox" name="honour_earned" value="1" <?php checked( $IC::honour_earned() ); ?>>
+            While it's off, still take off discounts clients already earned
+        </label></p>
+        <p class="tf2-cl__note" style="margin-top:0;">Right now the offer is <strong><?php echo $IC::share_freely_enabled() ? 'ON' : 'OFF'; ?></strong><?php if ( ! $IC::share_freely_enabled() ) : ?> and earned discounts are <strong><?php echo $IC::honour_earned() ? 'still honoured' : 'not applied'; ?></strong><?php endif; ?>.</p>
         <input type="hidden" name="action" value="tweller_flow_2_rewards_save">
         <input type="hidden" name="back" value="<?php echo esc_attr( $email !== '' ? $C::url( $email ) : $C::url() ); ?>">
         <?php wp_nonce_field( 'tweller_flow_2_rewards_save' ); ?>

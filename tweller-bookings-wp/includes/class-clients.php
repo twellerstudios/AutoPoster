@@ -59,7 +59,7 @@ class TwellerFlow2_Clients {
 
         $email = sanitize_email( (string) $request->get_param( 'email' ) );
         $out   = array( 'ok' => true, 'thanks' => null );
-        if ( is_email( $email ) && class_exists( 'TwellerFlow2_Image_Consent' ) && TwellerFlow2_Image_Consent::has_next_session_discount( $email ) ) {
+        if ( is_email( $email ) && class_exists( 'TwellerFlow2_Image_Consent' ) && TwellerFlow2_Image_Consent::earned_discount_applies( $email ) ) {
             $out['thanks'] = array(
                 'pct' => TwellerFlow2_Image_Consent::next_discount_pct(),
                 'cap' => TwellerFlow2_Image_Consent::next_discount_cap(),
@@ -137,7 +137,9 @@ class TwellerFlow2_Clients {
             if ( $IC::has_next_session_discount( $email ) ) {
                 $out[] = array(
                     'kind' => 'thanks', 'title' => 'Thank-you discount', 'value' => $IC::next_discount_label(),
-                    'detail' => 'For choosing "Share as many as you like" for their photos. Taken off their next booking automatically, then used up.',
+                    'detail' => $IC::earned_discount_applies( $email )
+                        ? 'For choosing "Share as many as you like" for their photos. Taken off their next booking automatically, then used up.'
+                        : 'Earned earlier, but NOT being applied: "Share freely" is off and already-earned discounts are set not to be honoured (Thank-you discount settings below).',
                     'tag' => (int) $IC::next_discount_pct() . '% off next',
                 );
             }
@@ -313,6 +315,8 @@ class TwellerFlow2_Clients {
         if ( class_exists( 'TwellerFlow2_Image_Consent' ) ) {
             update_option( TwellerFlow2_Image_Consent::OPT_DISCOUNT_PCT, min( 100, max( 0, (float) ( $_POST['pct'] ?? 50 ) ) ) );
             update_option( TwellerFlow2_Image_Consent::OPT_DISCOUNT_CAP, max( 0, (float) ( $_POST['cap'] ?? 0 ) ) );
+            update_option( TwellerFlow2_Image_Consent::OPT_SHARE_FREELY, empty( $_POST['share_freely'] ) ? '0' : '1' );
+            update_option( TwellerFlow2_Image_Consent::OPT_HONOUR_EARNED, empty( $_POST['honour_earned'] ) ? '0' : '1' );
         }
         $back = esc_url_raw( wp_unslash( $_POST['back'] ?? '' ) );
         wp_safe_redirect( add_query_arg( 'done', 'rewards', $back ?: self::url() ) );

@@ -270,6 +270,7 @@ class TwellerFlow2_Booking_Shortcode {
                                 <span class="tf2-consent-opt__tag tf2-consent-opt__tag--free">No fee</span>
                             </label>
 
+                            <?php if ( ! class_exists( 'TwellerFlow2_Image_Consent' ) || TwellerFlow2_Image_Consent::share_freely_enabled() ) : ?>
                             <label class="tf2-consent-opt">
                                 <input type="radio" name="tf2_image_consent" value="unlimited" onchange="tfBooking.renderSummary()">
                                 <span class="tf2-consent-opt__mark" aria-hidden="true"></span>
@@ -279,6 +280,7 @@ class TwellerFlow2_Booking_Shortcode {
                                 </span>
                                 <span class="tf2-consent-opt__tag tf2-consent-opt__tag--gift"><?php echo esc_html( (int) $tf2_pct ); ?>% off next</span>
                             </label>
+                            <?php endif; ?>
 
                             <label class="tf2-consent-opt">
                                 <input type="radio" name="tf2_image_consent" value="declined" onchange="tfBooking.renderSummary()">

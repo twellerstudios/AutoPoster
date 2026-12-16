@@ -36,6 +36,12 @@ class TwellerFlow2_Image_Consent {
     const OPT_DISCOUNT_PCT   = 'tweller_flow_2_next_session_discount_pct';
     const OPT_DISCOUNT_CAP   = 'tweller_flow_2_next_session_discount_cap';  // TT$ max, 0 = no cap
     const OPT_PAGE           = 'tweller_flow_2_privacy_fee_page';
+    // "Share as many as you like" (and its next-session discount) is a choice
+    // the studio switches on. Off by default: the booking form then offers
+    // only "1–5 images" and "Keep private".
+    const OPT_SHARE_FREELY   = 'tweller_flow_2_share_freely_enabled';
+    // While it's off, still take off discounts clients already earned.
+    const OPT_HONOUR_EARNED  = 'tweller_flow_2_share_freely_honour_earned';
     const SHORTCODE          = 'tweller_privacy_fee';
 
     public static function init() {
@@ -127,6 +133,38 @@ class TwellerFlow2_Image_Consent {
     public static function sanitize_choice( $choice ) {
         $choice = is_string( $choice ) ? strtolower( trim( $choice ) ) : '';
         return in_array( $choice, self::valid_choices(), true ) ? $choice : self::LIMITED;
+    }
+
+    /** Is "Share as many as you like" (with its thank-you discount) offered? Off unless switched on. */
+    public static function share_freely_enabled() {
+        return (string) get_option( self::OPT_SHARE_FREELY, '0' ) === '1';
+    }
+
+    /** With the offer off, are discounts clients already earned still taken off? On unless switched off. */
+    public static function honour_earned() {
+        return (string) get_option( self::OPT_HONOUR_EARNED, '1' ) === '1';
+    }
+
+    /**
+     * Choices a NEW booking may make. Stored sessions keep whatever they
+     * chose (valid_choices still reads "unlimited"), but with the offer off a
+     * new booking can't pick it, whatever the browser sends.
+     */
+    public static function bookable_choices() {
+        return self::share_freely_enabled()
+            ? self::valid_choices()
+            : array( self::LIMITED, self::DECLINED );
+    }
+
+    public static function sanitize_booking_choice( $choice ) {
+        $choice = self::sanitize_choice( $choice );
+        return in_array( $choice, self::bookable_choices(), true ) ? $choice : self::LIMITED;
+    }
+
+    /** Should this email's banked thank-you discount come off their next booking? */
+    public static function earned_discount_applies( $email ) {
+        return self::has_next_session_discount( $email )
+            && ( self::share_freely_enabled() || self::honour_earned() );
     }
 
     // ── Config ─────────────────────────────────────────
@@ -282,7 +320,7 @@ class TwellerFlow2_Image_Consent {
 
         $discount = 0.0;
         $applied  = false;
-        if ( self::has_next_session_discount( $email ) ) {
+        if ( self::earned_discount_applies( $email ) ) {
             $discount = self::next_discount_value( $subtotal );
             $applied  = true;
         }
@@ -355,10 +393,12 @@ class TwellerFlow2_Image_Consent {
         <h4>And why privacy carries a fee</h4>
         <p>When a session stays private, we set that reach aside — gladly, but not without cost. The <strong><?php echo esc_html( $fee_str ); ?> privacy fee</strong> simply reflects it. It is not a penalty, and it buys you something real: complete discretion.</p>
 
-        <h4>Your three choices</h4>
+        <h4>Your <?php echo self::share_freely_enabled() ? 'three' : 'two'; ?> choices</h4>
         <ul>
-            <li><strong>A few images</strong> — our standard, and no fee at all.</li>
+            <li><strong>A few images</strong> (1&ndash;5) — our standard, and no fee at all.</li>
+            <?php if ( self::share_freely_enabled() ) : ?>
             <li><strong>Share freely</strong> — our thanks is <strong><?php echo esc_html( self::next_discount_label() ); ?> your next session</strong>.</li>
+            <?php endif; ?>
             <li><strong>Nothing at all</strong> — complete privacy, with the <?php echo esc_html( $fee_str ); ?> fee.</li>
         </ul>
 

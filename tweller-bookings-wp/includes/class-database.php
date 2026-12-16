@@ -103,7 +103,7 @@ class TwellerFlow2_Database {
                 'maternity'       => array( 'name' => 'Maternity', 'description' => 'Celebrate expecting a new life.', 'allowed_packages' => array('mini', 'full', 'extended') ),
                 'grads'           => array( 'name' => 'Grads', 'description' => 'Celebrate your graduation.', 'allowed_packages' => array('mini', 'full', 'extended') ),
                 'cake_smashes'    => array( 'name' => 'Cake Smashes', 'description' => 'Messy fun for their birthday.', 'allowed_packages' => array('full') ),
-                'events'          => array( 'name' => 'Events', 'description' => 'Birthdays, Showers, Graduations.', 'allowed_packages' => array('event_1hr', 'event_2hr', 'event_3hr', 'event_4hr') ),
+                'events'          => array( 'name' => 'Events', 'description' => 'Birthdays, Showers, Graduations.', 'allowed_packages' => array('event_2hr', 'event_3hr', 'event_4hr') ),
                 'weddings'        => array( 'name' => 'Weddings', 'description' => 'Send us an inquiry for your big day!', 'allowed_packages' => array() ),
             ),
             'tweller_flow_2_packages' => array(
@@ -148,7 +148,7 @@ class TwellerFlow2_Database {
                     'duration' => 120,
                     'images'   => 999,
                     'members'  => 50,
-                    'price'    => 750,
+                    'price'    => 650,
                     'old_price'=> 0,
                     'features' => array('Unlimited edited images', 'Full event storytelling', 'Great for medium-sized parties')
                 ),
@@ -157,7 +157,7 @@ class TwellerFlow2_Database {
                     'duration' => 180,
                     'images'   => 999,
                     'members'  => 50,
-                    'price'    => 950,
+                    'price'    => 900,
                     'old_price'=> 0,
                     'features' => array('Unlimited edited images', 'Comprehensive coverage', 'Ideal for large celebrations')
                 ),
@@ -198,6 +198,65 @@ class TwellerFlow2_Database {
                 add_option( $key, $value );
             }
         }
+    }
+
+    /** Bump to re-apply apply_event_pricing() once more on the next load. */
+    const EVENT_PRICING_REV = 1;
+
+    /**
+     * One-time update of the stored event packages (Dec 2026):
+     * 2-hour event TT$650, 3-hour event TT$900, and the 1-hour event taken
+     * off every session type's menu. The 1-hour package itself is kept, so
+     * bookings already made with it still show its name and length, and it
+     * can be ticked back on in Offerings. Runs once per revision; after that
+     * Offerings edits are never overwritten.
+     */
+    public static function apply_event_pricing() {
+        if ( (int) get_option( 'tweller_flow_2_event_pricing_rev', 0 ) >= self::EVENT_PRICING_REV ) return;
+
+        $packages = get_option( 'tweller_flow_2_packages', array() );
+        $types    = get_option( 'tweller_flow_2_session_types', array() );
+        if ( ! is_array( $packages ) || ! $packages || ! is_array( $types ) ) return; // not seeded yet
+
+        // Find the event packages by key, falling back to "an event package
+        // of that length" in case they were re-created under another key.
+        $find = function ( $key, $minutes ) use ( $packages ) {
+            $found = isset( $packages[ $key ] ) ? array( $key ) : array();
+            if ( ! $found ) {
+                foreach ( $packages as $k => $p ) {
+                    if ( (int) ( $p['duration'] ?? 0 ) === $minutes && stripos( (string) ( $p['name'] ?? '' ), 'event' ) !== false ) $found[] = $k;
+                }
+            }
+            return $found;
+        };
+
+        $log = array();
+        foreach ( array( array( 'event_2hr', 120, 650 ), array( 'event_3hr', 180, 900 ) ) as $row ) {
+            list( $key, $minutes, $price ) = $row;
+            foreach ( $find( $key, $minutes ) as $k ) {
+                $packages[ $k ]['price'] = $price;
+                // A "was" price at or below the new one would read as a fake sale.
+                if ( isset( $packages[ $k ]['old_price'] ) && (float) $packages[ $k ]['old_price'] <= $price ) {
+                    $packages[ $k ]['old_price'] = 0;
+                }
+                $log[] = ( $packages[ $k ]['name'] ?? $k ) . ' → TT$' . $price;
+            }
+        }
+
+        $one_hour = $find( 'event_1hr', 60 );
+        foreach ( $types as $tk => $t ) {
+            if ( empty( $t['allowed_packages'] ) || ! is_array( $t['allowed_packages'] ) ) continue;
+            $kept = array_values( array_diff( $t['allowed_packages'], $one_hour ) );
+            if ( count( $kept ) !== count( $t['allowed_packages'] ) ) {
+                $types[ $tk ]['allowed_packages'] = $kept;
+                $log[] = '1-hour event removed from ' . ( $t['name'] ?? $tk );
+            }
+        }
+
+        update_option( 'tweller_flow_2_packages', $packages );
+        update_option( 'tweller_flow_2_session_types', $types );
+        update_option( 'tweller_flow_2_event_pricing_rev', self::EVENT_PRICING_REV );
+        update_option( 'tweller_flow_2_event_pricing_log', array( 'at' => current_time( 'mysql' ), 'changes' => $log ), false );
     }
 
     public static function get_stages() {

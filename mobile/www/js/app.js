@@ -337,7 +337,7 @@
         var qa = el(
             '<div class="btn-row">' +
                 '<button class="btn btn--dark" id="qa-new">＋ New booking</button>' +
-                '<button class="btn btn--ghost" id="qa-share">Share booking link</button>' +
+                '<button class="btn btn--ghost" id="qa-share">Share a link</button>' +
             '</div>'
         );
         qa.querySelector('#qa-new').addEventListener('click', function () {
@@ -447,35 +447,42 @@
             ov = (cache && cache.data) || ov || {};
         }
         var url = ov.booking_url || '';
-        if (!url) { toast('No booking page found on the website yet.', 4500); return; }
+        var gift = ov.gift_card_url || '';
+        if (!url && !gift) { toast('No booking page found on the website yet.', 4500); return; }
 
         var links = ov.booking_links || [];
-        if (!links.length) { sendBookingLink(url, ''); return; }
+        if (!links.length && !gift) { sendBookingLink(url, ''); return; }
 
-        var buttons = [{ label: 'All sessions (main booking page)', cls: 'btn--primary', fn: function () { sendBookingLink(url, ''); } }];
+        var buttons = [];
+        if (url) buttons.push({ label: 'All sessions (main booking page)', cls: 'btn--primary', fn: function () { sendBookingLink(url, ''); } });
         links.forEach(function (l) {
             buttons.push({ label: esc(l.name), fn: function () { sendBookingLink(l.url, l.name); } });
         });
+        if (gift) buttons.push({ label: '\uD83C\uDF81 Gift cards page', fn: function () { sendGiftLink(gift); } });
         buttons.push({ label: 'Cancel' });
-        sheet('Share which booking link?', buttons);
+        sheet('Share which link?', buttons);
     }
 
     function sendBookingLink(url, sessionName) {
         var text = sessionName
             ? 'Book your ' + sessionName + ' session with Tweller Studios here:'
             : 'Book your photo session with Tweller Studios here:';
+        shareLink('Book a session with Tweller Studios', text, url, 'Booking link');
+    }
+
+    function sendGiftLink(url) {
+        shareLink('Tweller Studios gift cards', 'Give a Tweller Studios photo session as a gift:', url, 'Gift card link');
+    }
+
+    function shareLink(title, text, url, what) {
         if (navigator.share) {
-            navigator.share({
-                title: 'Book a session with Tweller Studios',
-                text: text,
-                url: url
-            }).catch(function () {});
+            navigator.share({ title: title, text: text, url: url }).catch(function () {});
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(url).then(function () {
-                toast('Booking link copied — paste it to your client.');
+                toast(what + ' copied — paste it to your client.');
             });
         } else {
-            prompt('Booking link (copy it):', url);
+            prompt(what + ' (copy it):', url);
         }
     }
 

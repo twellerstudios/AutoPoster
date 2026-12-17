@@ -357,3 +357,78 @@
     .tgc-card--real { position: fixed; left: 50%; top: 40px; transform: translateX(-50%); width: 440px; box-shadow: none;
         -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ── Homepage cards — [tweller_gift_promo] and the top of the homepage ──
+ * Two small black cards with a gold icon. Links, so every state is spelled
+ * out against theme a:hover / a:focus / a:visited rules. */
+.tgc-promo {
+    max-width: 1040px;
+    margin: 20px auto;
+    padding: 0 16px;
+    box-sizing: border-box;
+    font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    line-height: 1.35;
+}
+.tgc-promo *, .tgc-promo *::before, .tgc-promo *::after { box-sizing: border-box; }
+.tgc-promo .tgc-promo__grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+@media (min-width: 680px) {
+    .tgc-promo .tgc-promo__grid--2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .tgc-promo .tgc-promo__grid--1 { max-width: 520px; margin: 0 auto; }
+}
+.tgc-promo a.tgc-promo__card,
+.tgc-promo a.tgc-promo__card:link,
+.tgc-promo a.tgc-promo__card:visited,
+.tgc-promo a.tgc-promo__card:hover,
+.tgc-promo a.tgc-promo__card:focus,
+.tgc-promo a.tgc-promo__card:active {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    border: 1px solid #2A2A2A;
+    border-radius: 14px;
+    background: #101010;
+    color: #FFFFFF;
+    text-decoration: none;
+    box-shadow: none;
+    outline: none;
+    transition: border-color .15s ease, transform .15s ease, background-color .15s ease;
+}
+.tgc-promo a.tgc-promo__card:hover { border-color: #C9A227; background: #161616; }
+.tgc-promo a.tgc-promo__card:active { transform: translateY(1px); }
+.tgc-promo a.tgc-promo__card:focus-visible { box-shadow: 0 0 0 2px #fff, 0 0 0 4px #C9A227; }
+.tgc-promo .tgc-promo__icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: rgba(201, 162, 39, 0.16);
+    color: #C9A227;
+}
+.tgc-promo .tgc-promo__icon svg { width: 22px; height: 22px; display: block; }
+.tgc-promo .tgc-promo__body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tgc-promo .tgc-promo__title { font-size: 16px; font-weight: 700; color: #FFFFFF; letter-spacing: .01em; }
+.tgc-promo .tgc-promo__sub { font-size: 13px; color: #B9B5AA; }
+.tgc-promo .tgc-promo__cta {
+    flex: 0 0 auto;
+    font-size: 13px;
+    font-weight: 600;
+    color: #C9A227;
+    white-space: nowrap;
+}
+@media (max-width: 420px) {
+    .tgc-promo a.tgc-promo__card:link,
+    .tgc-promo a.tgc-promo__card:visited { padding: 12px 14px; gap: 12px; }
+    .tgc-promo .tgc-promo__cta { font-size: 18px; }
+    .tgc-promo .tgc-promo__cta-text { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .tgc-promo a.tgc-promo__card { transition: none; }
+}

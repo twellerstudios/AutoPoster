@@ -109,6 +109,10 @@ class TwellerFlow2_Booking_Shortcode {
         $sc_package = $sc_session ? TwellerFlow2_Booking_Links::package_key_for( $atts['package'] ) : '';
 
         ob_start();
+        // On the homepage: two small gift card cards above the booking app.
+        if ( ! $locked && class_exists( 'TwellerFlow2_Gift_Cards' ) && TwellerFlow2_Gift_Cards::show_home_promo() ) {
+            echo TwellerFlow2_Gift_Cards::promo_html();
+        }
         ?>
         <div id="tweller-booking-app" class="tweller-booking"<?php
             if ( $sc_session ) echo ' data-session="' . esc_attr( $sc_session ) . '"';

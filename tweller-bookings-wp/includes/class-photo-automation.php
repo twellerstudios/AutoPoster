@@ -318,6 +318,8 @@ class TwellerFlow2_Photo_Automation {
             'booking_url'   => self::get_booking_page_url(),
             // Per-session links for the app's "Share booking link" picker.
             'booking_links' => class_exists( 'TwellerFlow2_Booking_Links' ) ? TwellerFlow2_Booking_Links::all_links() : array(),
+            // The app's share picker offers the gift card page too, while gift cards are on sale.
+            'gift_card_url' => ( class_exists( 'TwellerFlow2_Gift_Cards' ) && TwellerFlow2_Gift_Cards::selling() ) ? TwellerFlow2_Gift_Cards::page_url() : '',
             'social_ready'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::ready_list() : array(),
             'packages'      => self::get_packages_list(),
         ));

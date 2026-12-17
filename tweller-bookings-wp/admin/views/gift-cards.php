@@ -236,12 +236,36 @@ $form_open = function ( $action, $card = null ) {
         </form>
     </div>
 
+    <!-- ══════════ PAGE, MENU, HOMEPAGE ══════════ -->
+    <div class="tf2-card tf2-mb-6">
+        <h2 style="margin:0 0 6px;">Your gift card page</h2>
+        <?php if ( $GC::page_id() && 'publish' === get_post_status( $GC::page_id() ) ) : ?>
+            <p class="tf2-description" style="margin:0 0 8px;">Its own link to share — on WhatsApp and Facebook it shows a gift card picture and title.</p>
+            <div class="tf2-gc-link">
+                <input type="text" readonly value="<?php echo esc_attr( $GC::page_url() ); ?>" onclick="this.select();" aria-label="Gift card page link">
+                <button type="button" class="tf2-btn tf2-btn--secondary" onclick="var i=this.previousElementSibling;i.select();(navigator.clipboard?navigator.clipboard.writeText(i.value):Promise.reject()).catch(function(){document.execCommand('copy');});this.textContent='Copied';">Copy link</button>
+                <a class="tf2-btn tf2-btn--ghost" href="<?php echo esc_url( get_edit_post_link( $GC::page_id() ) ); ?>">Edit page</a>
+            </div>
+            <p class="tf2-muted" style="margin:6px 0 0;">Straight to a tab: <code><?php echo esc_html( add_query_arg( 'kind', 'package', $GC::page_url() ) ); ?></code> (a session) or <code>?kind=amount</code> (an amount).</p>
+        <?php else : ?>
+            <p class="tf2-description" style="margin:0;">The page is made when gift cards are on (Settings below). If it was put in draft or made private, publish it again under Pages.</p>
+        <?php endif; ?>
+
+        <h3 style="margin:16px 0 4px; font-size:14px;">Site menu</h3>
+        <p class="tf2-muted" style="margin:0 0 8px;"><?php echo esc_html( $GC::menu_status_text() ); ?> To move it, drag it under <a href="<?php echo esc_url( admin_url( 'nav-menus.php' ) ); ?>">Appearance &rarr; Menus</a>.</p>
+        <?php $form_open( 'add_menu' ); ?><button class="tf2-btn tf2-btn--secondary">Add &ldquo;Gift Cards&rdquo; to the site menu</button></form>
+
+        <h3 style="margin:16px 0 4px; font-size:14px;">Homepage</h3>
+        <p class="tf2-muted" style="margin:0;"><?php echo ! empty( $settings['home_promo'] ) ? 'Two small gift card cards show at the top of the homepage.' : 'Off — turn on below to show two small gift card cards at the top of the homepage.'; ?> To put them on another page, add the shortcode <code>[tweller_gift_promo]</code>.</p>
+    </div>
+
     <!-- ══════════ SETTINGS ══════════ -->
     <div class="tf2-card tf2-mb-6">
         <h2 style="margin:0 0 6px;">Settings</h2>
         <?php $form_open( 'settings' ); ?>
             <label style="display:flex; gap:8px; align-items:center; margin:0 0 12px;"><input type="checkbox" name="enabled" value="1" <?php checked( ! empty( $settings['enabled'] ) ); ?>> Sell gift cards on the website</label>
             <label style="display:flex; gap:8px; align-items:center; margin:0 0 12px;"><input type="checkbox" name="packages" value="1" <?php checked( ! empty( $settings['packages'] ) ); ?>> Offer "gift a session" (your packages, at their current price)</label>
+            <label style="display:flex; gap:8px; align-items:center; margin:0 0 12px;"><input type="checkbox" name="home_promo" value="1" <?php checked( ! empty( $settings['home_promo'] ) ); ?>> Show two small gift card cards at the top of the homepage</label>
             <div class="tf2-row--3">
                 <div class="tf2-field"><label class="tf2-field__label">Preset amounts (TT$)</label><input type="text" name="presets" value="<?php echo esc_attr( implode( ', ', array_map( function ( $v ) { return $v + 0; }, (array) $settings['presets'] ) ) ); ?>"></div>
                 <div class="tf2-field"><label class="tf2-field__label">Custom amount: min / max</label>
@@ -273,4 +297,6 @@ $form_open = function ( $action, $card = null ) {
 .tf2-gc-filters { display:flex; flex-wrap:wrap; gap:6px; }
 .tf2-gc-filters a { padding:5px 11px; border-radius:999px; background:#F3F4F6; color:#374151; text-decoration:none; font-size:12.5px; }
 .tf2-gc-filters a.is-on { background:#111827; color:#fff; }
+.tf2-gc-link { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.tf2-gc-link input { flex:1 1 320px; max-width:560px; font-family:monospace; }
 </style>

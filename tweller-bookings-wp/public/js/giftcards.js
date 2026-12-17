@@ -709,6 +709,16 @@
         if (!cfg.embed) {
             var saved = store.read();
             if (saved) { app.editing = saved.order || null; apply(saved); }
+            // From the homepage cards / a shared link: ?kind=package|amount opens
+            // the first step on that tab (an order in progress is left alone).
+            var kind = q.get('kind');
+            if (setKind && (kind === 'package' || kind === 'amount') && !(saved && saved.order)) {
+                if (kind === 'package' && !(cfg.packages || []).length) kind = 'amount';
+                setKind(kind);
+                if (update) update();
+                showStep(1, 'replace', true);
+                return;
+            }
             showStep(saved ? saved.step : 1, 'replace', true);
         }
     }

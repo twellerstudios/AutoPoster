@@ -26,6 +26,9 @@ class TwellerFlow2_Gift_Cards {
     const OPT_DB       = 'tweller_flow_2_giftcards_db';
     const OPT_SETTINGS = 'tweller_flow_2_giftcards';
     const OPT_PAGE     = 'tweller_flow_2_giftcards_page';
+    const OPT_PAGE_ID  = 'tweller_flow_2_giftcards_page_id';
+    const OPT_MENU     = 'tweller_flow_2_giftcards_menu_v1';  // result of the one-time "add to the site menu"
+    const PROMO_SC     = 'tweller_gift_promo';
     const OPT_SESSION  = 'tf2_giftcard_';           // + session id => {code, amount, card_id}
     const SHORTCODE    = 'tweller_gift_cards';
     const CRON         = 'tweller_giftcards_deliver';
@@ -45,6 +48,16 @@ class TwellerFlow2_Gift_Cards {
             wp_schedule_event( time() + 300, 'hourly', self::CRON );
         }
         self::ensure_page();
+        add_shortcode( self::PROMO_SC, array( __CLASS__, 'promo_shortcode' ) );
+        // nav_menu is registered at init 0; once, on the first load after install.
+        add_action( 'init', array( __CLASS__, 'maybe_add_to_menu' ), 40 );
+        add_action( 'template_redirect', array( __CLASS__, 'maybe_share_tags' ) );
+        // The cards' styles in <head> on the homepage, so they don't flash unstyled.
+        add_action( 'wp_enqueue_scripts', array( __CLASS__, 'maybe_enqueue_promo' ) );
+    }
+
+    public static function maybe_enqueue_promo() {
+        if ( self::show_home_promo() ) wp_enqueue_style( 'tweller-gift-cards' );
     }
 
     // ── Storage ───────────────────────────────────────
@@ -117,6 +130,7 @@ class TwellerFlow2_Gift_Cards {
             'max'           => 5000,
             'packages'      => true,  // offer "gift a session" cards
             'expiry_months' => 0,     // 0 = never expires
+            'home_promo'    => true,  // two small gift card cards at the top of the homepage
         ), is_array( $s ) ? $s : array() );
     }
 
@@ -129,6 +143,7 @@ class TwellerFlow2_Gift_Cards {
             'max'           => max( 1, (float) ( $in['max'] ?? 5000 ) ),
             'packages'      => ! empty( $in['packages'] ),
             'expiry_months' => max( 0, (int) ( $in['expiry_months'] ?? 0 ) ),
+            'home_promo'    => ! empty( $in['home_promo'] ),
         ) );
     }
 
@@ -279,6 +294,10 @@ class TwellerFlow2_Gift_Cards {
         return $url ?: home_url( '/gift-cards/' );
     }
 
+    public static function page_id() {
+        return (int) get_option( self::OPT_PAGE_ID, 0 );
+    }
+
     /** The buyer's private page for this order: payment, then the card. */
     public static function view_url( $card ) {
         return add_query_arg( array( 'gc' => $card->order_ref, 't' => $card->token ), self::page_url() );
@@ -296,24 +315,211 @@ class TwellerFlow2_Gift_Cards {
 
     // ── Page ──────────────────────────────────────────
 
-    /** Build the public "Gift Cards" page once (published, not in any menu). */
+    /**
+     * Keep the public "Gift Cards" page (/gift-cards/) in place: its own
+     * address to share and to link from the menu. It used to be built once
+     * and then only remembered by URL, so a deleted or trashed page left
+     * every link pointing at a 404. Now the page is tracked by id and checked
+     * at most hourly: a trashed one is restored, a deleted one rebuilt, and
+     * the stored address follows a renamed slug.
+     */
     public static function ensure_page() {
-        $url = get_option( self::OPT_PAGE, '' );
-        if ( $url ) return;   // cheap: one autoloaded read on every request after the first
+        $id = self::page_id();
+        if ( $id && get_transient( 'tf2_gc_page_ok' ) ) return;   // cheap path on almost every request
 
-        $existing = get_posts( array( 'post_type' => 'page', 'post_status' => 'publish', 's' => '[' . self::SHORTCODE . ']', 'numberposts' => 1 ) );
-        if ( $existing ) {
-            update_option( self::OPT_PAGE, get_permalink( $existing[0]->ID ) );
-            return;
+        if ( $id ) {
+            $status = get_post_status( $id );
+            if ( $status === 'trash' && self::selling() ) {
+                wp_untrash_post( $id );
+                wp_update_post( array( 'ID' => $id, 'post_status' => 'publish' ) );
+                $status = 'publish';
+            }
+            if ( $status === 'publish' ) {
+                $url = get_permalink( $id );
+                if ( $url && $url !== get_option( self::OPT_PAGE, '' ) ) update_option( self::OPT_PAGE, $url );
+                set_transient( 'tf2_gc_page_ok', 1, HOUR_IN_SECONDS );
+                return;
+            }
+            if ( $status ) {   // draft / private / pending: the owner parked it on purpose
+                set_transient( 'tf2_gc_page_ok', 1, HOUR_IN_SECONDS );
+                return;
+            }
+            $id = 0;           // deleted for good
         }
-        $id = wp_insert_post( array(
-            'post_title'   => 'Gift Cards',
-            'post_name'    => 'gift-cards',
-            'post_content' => '[' . self::SHORTCODE . ']',
-            'post_status'  => 'publish',
-            'post_type'    => 'page',
-        ) );
-        if ( $id && ! is_wp_error( $id ) ) update_option( self::OPT_PAGE, get_permalink( $id ) );
+
+        // The page an earlier version made (tracked by URL then), in whatever state it's in.
+        $existing = get_posts( array( 'post_type' => 'page', 'post_status' => array( 'publish', 'private', 'draft', 'pending' ), 's' => '[' . self::SHORTCODE . ']', 'numberposts' => 10 ) );
+        usort( $existing, function ( $a, $b ) { return ( $b->post_status === 'publish' ) <=> ( $a->post_status === 'publish' ); } );
+        if ( $existing ) {
+            $id = (int) $existing[0]->ID;
+        } else {
+            $id = wp_insert_post( array(
+                'post_title'   => 'Gift Cards',
+                'post_name'    => 'gift-cards',
+                'post_content' => '[' . self::SHORTCODE . ']',
+                'post_status'  => 'publish',
+                'post_type'    => 'page',
+            ) );
+            if ( ! $id || is_wp_error( $id ) ) return;
+        }
+        update_option( self::OPT_PAGE_ID, (int) $id );
+        update_option( self::OPT_PAGE, get_permalink( $id ) );
+        set_transient( 'tf2_gc_page_ok', 1, HOUR_IN_SECONDS );
+    }
+
+    // ── Site menu ─────────────────────────────────────
+
+    /** Once, after install: put "Gift Cards" in the site's menus. Removing it afterwards sticks. */
+    public static function maybe_add_to_menu() {
+        if ( get_option( self::OPT_MENU ) || ! self::selling() || ! self::page_id() ) return;
+        update_option( self::OPT_MENU, self::add_to_menus(), false );
+    }
+
+    /**
+     * Add a "Gift Cards" item, at the end, to the theme's header and mobile
+     * menus. Skips a menu that already links to the page.
+     *
+     * @return array{ at:string, added:string[], already:string[], note:string }
+     */
+    public static function add_to_menus() {
+        $out = array( 'at' => current_time( 'mysql' ), 'added' => array(), 'already' => array(), 'note' => '' );
+        $id  = self::page_id();
+        if ( ! $id ) { $out['note'] = 'The Gift Cards page is missing.'; return $out; }
+
+        // The header / mobile menus — not an account, social or footer menu —
+        // falling back to every assigned menu when no location looks like one.
+        $locs = array_filter( array_map( 'intval', (array) get_nav_menu_locations() ) );
+        $main = array();
+        foreach ( $locs as $slug => $mid ) {
+            if ( preg_match( '/account|social|login|footer|legal/i', $slug ) ) continue;
+            if ( preg_match( '/primary|main|header|mobile|menu[-_]?1|top|nav/i', $slug ) ) $main[] = $mid;
+        }
+        $menu_ids = array_unique( $main ? $main : array_values( $locs ) );
+        if ( ! $menu_ids ) {
+            $out['note'] = function_exists( 'wp_is_block_theme' ) && wp_is_block_theme()
+                ? 'Your theme builds its menu in the Site Editor: add Gift Cards in Appearance → Editor → Navigation.'
+                : 'No menu is assigned to the theme yet, so it lists your pages automatically — Gift Cards is already one of them.';
+            return $out;
+        }
+
+        $url = untrailingslashit( self::page_url() );
+        foreach ( $menu_ids as $menu_id ) {
+            $menu = wp_get_nav_menu_object( $menu_id );
+            if ( ! $menu ) continue;
+            $has = false;
+            foreach ( (array) wp_get_nav_menu_items( $menu_id ) as $item ) {
+                if ( ( $item->object === 'page' && (int) $item->object_id === $id )
+                    || untrailingslashit( (string) $item->url ) === $url ) { $has = true; break; }
+            }
+            if ( $has ) { $out['already'][] = $menu->name; continue; }
+            $ok = wp_update_nav_menu_item( $menu_id, 0, array(
+                'menu-item-title'     => 'Gift Cards',
+                'menu-item-object'    => 'page',
+                'menu-item-object-id' => $id,
+                'menu-item-type'      => 'post_type',
+                'menu-item-status'    => 'publish',
+            ) );
+            if ( $ok && ! is_wp_error( $ok ) ) $out['added'][] = $menu->name;
+        }
+        return $out;
+    }
+
+    /** "Added to Primary Menu, Footer" — for the admin page. */
+    public static function menu_status_text() {
+        $r = get_option( self::OPT_MENU );
+        if ( ! is_array( $r ) ) return 'Not added to your site menu yet.';
+        $bits = array();
+        if ( $r['added'] )   $bits[] = 'Added to ' . implode( ', ', $r['added'] );
+        if ( $r['already'] ) $bits[] = 'already in ' . implode( ', ', $r['already'] );
+        if ( $r['note'] )    $bits[] = $r['note'];
+        return $bits ? ucfirst( implode( '; ', $bits ) ) . '.' : 'No menus were found.';
+    }
+
+    // ── Homepage cards ────────────────────────────────
+
+    /** Is this request the site's homepage ("/")? Path-based, so it holds whichever page is shown there. */
+    public static function is_home_request() {
+        $path = trim( (string) parse_url( $_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH ), '/' );
+        $home = trim( (string) parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+        return $path === $home;
+    }
+
+    public static function show_home_promo() {
+        $s = self::settings();
+        return self::selling() && ! empty( $s['home_promo'] ) && self::is_home_request();
+    }
+
+    /** [tweller_gift_promo] — the same two cards, anywhere. */
+    public static function promo_shortcode() {
+        return self::selling() ? self::promo_html() : '';
+    }
+
+    /**
+     * One or two compact cards: "Gift a session" (when packages are offered)
+     * and "Gift any amount", each opening /gift-cards/ on that tab.
+     */
+    public static function promo_html() {
+        wp_enqueue_style( 'tweller-gift-cards' );
+        $s    = self::settings();
+        $base = self::page_url();
+        $from = 0;
+        if ( ! empty( $s['packages'] ) ) {
+            foreach ( (array) get_option( 'tweller_flow_2_packages', array() ) as $pkg ) {
+                $p = (float) ( $pkg['price'] ?? 0 );
+                if ( $p > 0 && ( ! $from || $p < $from ) ) $from = $p;
+            }
+        }
+        $money = function ( $n ) { return 'TT$' . number_format( (float) $n ); };
+        $icon  = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M5 12v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8M7.5 8a2.5 2.5 0 1 1 0-5C10 3 12 8 12 8s2-5 4.5-5a2.5 2.5 0 1 1 0 5"/></svg>';
+        $cards = array();
+        if ( $from ) {
+            $cards[] = array( 'Gift a session', 'From ' . $money( $from ) . ' · emailed or printed', 'Choose a session', add_query_arg( 'kind', 'package', $base ) );
+        }
+        $cards[] = array( 'Gift any amount', $money( $s['min'] ) . '–' . $money( $s['max'] ) . ' · they pick the shoot', 'Choose an amount', add_query_arg( 'kind', 'amount', $base ) );
+
+        $html = '<aside class="tgc-promo" aria-label="Gift cards"><div class="tgc-promo__grid tgc-promo__grid--' . count( $cards ) . '">';
+        foreach ( $cards as $c ) {
+            $html .= '<a class="tgc-promo__card" href="' . esc_url( $c[3] ) . '">'
+                . '<span class="tgc-promo__icon">' . $icon . '</span>'
+                . '<span class="tgc-promo__body"><span class="tgc-promo__title">' . esc_html( $c[0] ) . '</span>'
+                . '<span class="tgc-promo__sub">' . esc_html( $c[1] ) . '</span></span>'
+                . '<span class="tgc-promo__cta"><span class="tgc-promo__cta-text">' . esc_html( $c[2] ) . ' </span><span aria-hidden="true">&rarr;</span></span>'
+                . '</a>';
+        }
+        return $html . '</div></aside>';
+    }
+
+    // ── Link previews (WhatsApp, Facebook…) ───────────
+
+    public static function maybe_share_tags() {
+        $id = self::page_id();
+        if ( ! $id || ! is_page( $id ) || isset( $_GET['gc'] ) ) return;
+        ob_start( array( __CLASS__, 'filter_head' ) );
+    }
+
+    /** The page's own title, description and image in place of the SEO plugin's / theme's generic ones. */
+    public static function filter_head( $html ) {
+        $end = stripos( $html, '</head>' );
+        if ( $end === false ) return $html;
+        $head = substr( $html, 0, $end );
+        $head = preg_replace( '#<meta\s+(?:property|name)=["\'](?:og|twitter):[^>]*>\s*#i', '', $head );
+        $head = preg_replace( '#<meta\s+name=["\']description["\'][^>]*>\s*#i', '', $head );
+        $title = 'Gift Cards — Give a Photo Session';
+        $desc  = 'Give a Tweller Studios photo session or any amount. Emailed straight to them on the day you choose, or to you to give in person.';
+        $img   = TWELLER_FLOW_2_PLUGIN_URL . 'public/img/gift-cards-og.jpg?v=1';
+        $url   = self::page_url();
+        $tags  = '<meta name="description" content="' . esc_attr( $desc ) . "\">\n"
+            . "<meta property=\"og:type\" content=\"website\">\n"
+            . "<meta property=\"og:site_name\" content=\"Tweller Studios\">\n"
+            . '<meta property="og:title" content="' . esc_attr( $title ) . "\">\n"
+            . '<meta property="og:description" content="' . esc_attr( $desc ) . "\">\n"
+            . '<meta property="og:url" content="' . esc_url( $url ) . "\">\n"
+            . '<meta property="og:image" content="' . esc_url( $img ) . "\">\n"
+            . "<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n"
+            . "<meta name=\"twitter:card\" content=\"summary_large_image\">\n"
+            . '<meta name="twitter:title" content="' . esc_attr( $title ) . "\">\n"
+            . '<meta name="twitter:image" content="' . esc_url( $img ) . "\">\n";
+        return $head . $tags . substr( $html, $end );
     }
 
     public static function register_assets() {
@@ -1049,6 +1255,13 @@ class TwellerFlow2_Gift_Cards {
             case 'settings':
                 self::save_settings( wp_unslash( $_POST ) );
                 $msg = 'Gift card settings saved.';
+                $back = admin_url( 'admin.php?page=tweller-flow-2-giftcards' );
+                break;
+            case 'add_menu':
+                delete_transient( 'tf2_gc_page_ok' );
+                self::ensure_page();
+                update_option( self::OPT_MENU, self::add_to_menus(), false );
+                $msg = self::menu_status_text();
                 $back = admin_url( 'admin.php?page=tweller-flow-2-giftcards' );
                 break;
             case 'mark_paid':

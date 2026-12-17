@@ -9,8 +9,9 @@ orders.
 
 - **Home** — **Up next** first, then the pipeline dashboard: tappable stat tiles (jump straight to the
   filtered client list), needs-your-attention, upcoming shoots, print orders,
-  **＋ New booking**, and **Share booking link** (send the booking page to a
-  client via any app).
+  **＋ New booking**, and **Share a link** (send the booking page, one
+  session's booking link, or the gift cards page to a client via any app —
+  the gift cards page shows while gift cards are on sale, plugin 3.80.0+).
 - **Clients** — every session, cache-first (opens instantly, refreshes in the
   background), searchable, filterable by stage, ＋ New booking.
 - **Session detail** — tapping a client anywhere opens their account, at the

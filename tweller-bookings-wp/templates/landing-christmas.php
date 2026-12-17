@@ -72,6 +72,11 @@ $picture = function ( $scene, $img, $attrs = array(), $lazy = true ) {
     </div>
 </section>
 
+<?php // When this page is the homepage: the two gift card cards, right under the hero.
+if ( class_exists( 'TwellerFlow2_Gift_Cards' ) && TwellerFlow2_Gift_Cards::show_home_promo() ) : ?>
+<div class="tw-giftpromo" style="padding:12px 0 4px;"><?php echo TwellerFlow2_Gift_Cards::promo_html(); ?></div>
+<?php endif; ?>
+
 <!-- Before & after (web page only) -->
 <?php $ba = $L::before_after(); if ( $ba ) : ?>
 <section class="tw-sec tw-ba" aria-labelledby="tw-ba-title">

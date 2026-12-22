@@ -14,6 +14,8 @@ $pct      = $total ? (int) floor( 100 * $counts['s3'] / $total ) : 0;
 $curl     = function_exists( 'curl_init' );
 $from_cfg = defined( 'TWELLER_STORAGE_SECRET' ) && TWELLER_STORAGE_SECRET;
 $secret_saved = $settings['secret'] !== '';
+$paused       = $S::paused();
+$last_run     = (int) ( $status['last_run'] ?? 0 );
 ?>
 <div class="wrap tf2-wrap">
     <div class="tf2-page-header"><h1>Photo Storage</h1></div>
@@ -53,13 +55,19 @@ $secret_saved = $settings['secret'] !== '';
             <p class="tf2-st-err" id="tf2-st-lasterr">Last problem: <?php echo esc_html( $status['last_error'] ); ?></p>
         <?php endif; ?>
 
-        <?php if ( $S::active() && ( $counts['local'] || $counts['stuck'] ) ) : ?>
-            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px;">
-                <button type="button" class="tf2-btn tf2-btn--primary" id="tf2-st-move">Move photos to the bucket now</button>
-                <?php if ( $counts['stuck'] ) : ?><button type="button" class="tf2-btn tf2-btn--secondary" id="tf2-st-retry">Try the <?php echo (int) $counts['stuck']; ?> stuck photo(s) again</button><?php endif; ?>
-                <span class="tf2-muted" id="tf2-st-msg"><?php echo ! empty( $settings['auto_move'] ) ? 'They also move by themselves in the background, a batch every few minutes.' : ''; ?></span>
+        <?php if ( $S::active() && ( $counts['local'] || $counts['stuck'] || $paused ) ) : ?>
+            <div class="tf2-st-state" id="tf2-st-state">
+                <span class="tf2-st-dot" aria-hidden="true"></span>
+                <span><strong id="tf2-st-state-title"></strong> <span class="tf2-muted" id="tf2-st-state-sub"></span></span>
             </div>
-            <p class="tf2-muted" style="margin:8px 0 0;">Each photo is checked in the bucket before the server copy is deleted. Galleries keep working the whole time.</p>
+            <div class="tf2-st-actions">
+                <button type="button" class="tf2-btn tf2-btn--primary" id="tf2-st-move">Move photos to the bucket now</button>
+                <button type="button" class="tf2-btn tf2-btn--primary" id="tf2-st-resume" hidden>&#9654;&nbsp; Resume moving</button>
+                <button type="button" class="tf2-btn tf2-btn--secondary" id="tf2-st-pause" hidden>&#10074;&#10074;&nbsp; Pause moving</button>
+                <?php if ( $counts['stuck'] ) : ?><button type="button" class="tf2-btn tf2-btn--secondary" id="tf2-st-retry">Try the <?php echo (int) $counts['stuck']; ?> stuck photo(s) again</button><?php endif; ?>
+            </div>
+            <p class="tf2-muted" id="tf2-st-msg" style="margin:8px 0 0;"></p>
+            <p class="tf2-muted" style="margin:8px 0 0;">Each photo is checked in the bucket before the server copy is deleted, so pausing, closing this page or updating the plugin never loses a photo. Galleries keep working the whole time, and new uploads always go straight to the bucket.</p>
         <?php elseif ( $S::active() ) : ?>
             <p class="tf2-muted" style="margin:10px 0 0;">Every gallery photo is in the bucket. New uploads go straight there.</p>
         <?php endif; ?>
@@ -159,6 +167,15 @@ $secret_saved = $settings['secret'] !== '';
 .tf2-st-bar { height:8px; border-radius:99px; background:#F3F4F6; overflow:hidden; margin-top:14px; }
 .tf2-st-bar span { display:block; height:100%; background:#10B981; transition:width .3s ease; }
 .tf2-st-err { margin:10px 0 0; color:#B91C1C; }
+.tf2-st-state { display:flex; align-items:center; gap:10px; margin-top:16px; padding:10px 14px; border-radius:8px; background:#F9FAFB; border:1px solid #E5E7EB; }
+.tf2-st-dot { width:10px; height:10px; border-radius:50%; background:#9CA3AF; flex:none; }
+.tf2-st-state.is-running .tf2-st-dot { background:#10B981; box-shadow:0 0 0 0 rgba(16,185,129,.5); animation:tf2-st-pulse 1.6s infinite; }
+.tf2-st-state.is-background .tf2-st-dot { background:#10B981; }
+.tf2-st-state.is-paused { background:#FFFBEB; border-color:#FDE68A; }
+.tf2-st-state.is-paused .tf2-st-dot { background:#F59E0B; }
+@keyframes tf2-st-pulse { 70% { box-shadow:0 0 0 8px rgba(16,185,129,0); } 100% { box-shadow:0 0 0 0 rgba(16,185,129,0); } }
+.tf2-st-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+.tf2-st-actions [hidden] { display:none !important; }
 .tf2-st-steps { margin:0; padding:0; list-style:none; }
 .tf2-st-steps li { padding:3px 0; }
 .tf2-st-steps li.is-ok { color:#065F46; }
@@ -188,54 +205,127 @@ $secret_saved = $settings['secret'] !== '';
     if (sel) { sel.addEventListener('change', sync); sync(); }
 
     var btn = document.getElementById('tf2-st-move'), retry = document.getElementById('tf2-st-retry');
+    var pauseBtn = document.getElementById('tf2-st-pause'), resumeBtn = document.getElementById('tf2-st-resume');
+    var stateBox = document.getElementById('tf2-st-state');
     var msg = document.getElementById('tf2-st-msg');
-    var running = false, movedRun = 0;
+    if (!btn) return;
+
+    var NONCE = <?php echo wp_json_encode( wp_create_nonce( 'tf2_storage_move' ) ); ?>;
+    var AUTO = <?php echo ! empty( $settings['auto_move'] ) ? 'true' : 'false'; ?>;
+    var LAST_RUN = <?php echo $last_run ? wp_json_encode( human_time_diff( $last_run ) . ' ago' ) : "''"; ?>;
+    var PAUSED_AT = <?php echo $paused ? wp_json_encode( wp_date( get_option( 'time_format', 'g:i a' ), $paused ) ) : "''"; ?>;
+    var state = PAUSED_AT ? 'paused' : 'idle';
+    var running = false, movedRun = 0, t0 = 0, left = <?php echo (int) $counts['local']; ?>;
+
     function human(b) {
         if (b === null || b === undefined) return '—';
         if (b >= 1073741824) return (b / 1073741824).toFixed(1) + ' GB';
         return Math.round(b / 1048576) + ' MB';
     }
-    function step(isRetry) {
+    function eta() {
+        var secs = (Date.now() - t0) / 1000;
+        if (movedRun < 5 || secs < 10 || !left) return '';
+        var mins = Math.ceil(left / (movedRun / secs) / 60);
+        if (mins < 2) return 'about a minute left';
+        if (mins < 60) return 'about ' + mins + ' min left';
+        var h = Math.floor(mins / 60), m = mins % 60;
+        return 'about ' + h + ' h' + (m ? ' ' + m + ' min' : '') + ' left';
+    }
+    function render(s, sub) {
+        state = s;
+        stateBox.className = 'tf2-st-state is-' + (s === 'idle' && AUTO ? 'background' : s);
+        var title = document.getElementById('tf2-st-state-title'), subEl = document.getElementById('tf2-st-state-sub');
+        if (s === 'running') {
+            title.textContent = 'Moving now';
+            subEl.textContent = sub || (movedRun ? movedRun + ' moved' + (eta() ? ' · ' + eta() : '') : 'starting…');
+        } else if (s === 'paused') {
+            title.textContent = 'Paused';
+            subEl.textContent = sub || ((PAUSED_AT ? 'since ' + PAUSED_AT + '. ' : '') + 'No older photos are being moved. New uploads still go to the bucket.');
+        } else {
+            title.textContent = AUTO ? 'Moving in the background' : 'Not moving';
+            subEl.textContent = sub || (AUTO ? 'A batch every few minutes' + (LAST_RUN ? ' (last one ' + LAST_RUN + ')' : '') + '. Moving now is much faster.' : 'Click "Move photos to the bucket now" to start.');
+        }
+        btn.hidden = s === 'paused';
+        btn.disabled = s === 'running';
+        btn.textContent = s === 'running' ? 'Moving…' : 'Move photos to the bucket now';
+        resumeBtn.hidden = s !== 'paused';
+        pauseBtn.hidden = !(s === 'running' || (s === 'idle' && AUTO));
+        if (retry) retry.hidden = s === 'paused';
+    }
+    function post(fields) {
         var body = new FormData();
-        body.append('action', 'tf2_storage_move');
-        body.append('_ajax_nonce', <?php echo wp_json_encode( wp_create_nonce( 'tf2_storage_move' ) ); ?>);
-        if (isRetry) body.append('retry', '1');
-        fetch(ajaxurl, { method: 'POST', body: body, credentials: 'same-origin' })
+        body.append('_ajax_nonce', NONCE);
+        Object.keys(fields).forEach(function (k) { body.append(k, fields[k]); });
+        return fetch(ajaxurl, { method: 'POST', body: body, credentials: 'same-origin' })
             .then(function (r) { return r.json(); })
-            .then(function (j) {
-                if (!j || !j.success) throw new Error((j && j.data) || 'Request failed');
-                var c = j.data.counts, run = j.data.run;
-                movedRun += run.moved;
-                document.getElementById('tf2-st-s3').textContent = c.s3;
-                document.getElementById('tf2-st-local').textContent = c.local;
-                document.getElementById('tf2-st-free').textContent = human(j.data.free);
-                var tot = c.s3 + c.local;
-                document.getElementById('tf2-st-fill').style.width = (tot ? Math.floor(100 * c.s3 / tot) : 0) + '%';
-                if (run.errors && run.errors.length && !run.moved) {
-                    running = false; btn.disabled = false;
-                    msg.textContent = 'Paused: ' + run.errors[run.errors.length - 1];
-                    msg.style.color = '#B91C1C';
-                    return;
-                }
-                if (c.local > 0 && (run.moved > 0 || run.busy)) {
-                    msg.textContent = 'Moving… ' + movedRun + ' moved so far. Keep this page open, or leave it — the rest moves in the background.';
-                    setTimeout(function () { step(false); }, run.busy ? 4000 : 200);
-                } else {
-                    running = false; btn.disabled = false;
-                    msg.textContent = c.local === 0 ? 'Done — every photo is in the bucket.'
-                        : (c.local <= (c.recent || 0) ? 'Done — the ' + c.local + ' photo(s) uploaded in the last few minutes finish moving by themselves.'
-                        : 'Stopped with ' + c.local + ' left — see the problem above, or try again.');
-                }
-            })
-            .catch(function (e) { running = false; btn.disabled = false; msg.textContent = 'Could not continue: ' + e.message; msg.style.color = '#B91C1C'; });
+            .then(function (j) { if (!j || !j.success) throw new Error((j && j.data) || 'Request failed'); return j.data; });
+    }
+    function showCounts(c, free) {
+        left = c.local;
+        document.getElementById('tf2-st-s3').textContent = c.s3;
+        document.getElementById('tf2-st-local').textContent = c.local;
+        if (free !== undefined) document.getElementById('tf2-st-free').textContent = human(free);
+        var tot = c.s3 + c.local;
+        document.getElementById('tf2-st-fill').style.width = (tot ? Math.floor(100 * c.s3 / tot) : 0) + '%';
+    }
+    function stop(s, text, bad) {
+        running = false;
+        render(s);
+        msg.textContent = text || '';
+        msg.style.color = bad ? '#B91C1C' : '';
+    }
+    function step(isRetry) {
+        var f = { action: 'tf2_storage_move' };
+        if (isRetry) f.retry = '1';
+        post(f).then(function (d) {
+            if (!running) return;                         // paused while this batch ran
+            var c = d.counts, run = d.run;
+            movedRun += run.moved;
+            showCounts(c, d.free);
+            if (run.paused) { PAUSED_AT = ''; return stop('paused', 'Moving was paused (from another tab or device).'); }
+            if (run.errors && run.errors.length && !run.moved) return stop('idle', 'Stopped: ' + run.errors[run.errors.length - 1], true);
+            if (c.local > 0 && (run.moved > 0 || run.busy)) {
+                render('running');
+                msg.textContent = 'You can leave this page — the rest keeps moving in the background' + (AUTO ? '' : ' only if "Move older galleries over in the background" is ticked') + ', just more slowly.';
+                setTimeout(function () { if (running) step(false); }, run.busy ? 4000 : 200);
+            } else if (c.local === 0) {
+                stop('idle', 'Done — every photo is in the bucket.');
+                stateBox.hidden = true; btn.hidden = true; pauseBtn.hidden = true;
+            } else if (c.local <= (c.recent || 0)) {
+                stop('idle', 'Done — the ' + c.local + ' photo(s) uploaded in the last few minutes finish moving by themselves.');
+            } else {
+                stop('idle', 'Stopped with ' + c.local + ' left — see the problem above, or try again.', true);
+            }
+        }).catch(function (e) { if (running) stop('idle', 'Could not continue: ' + e.message, true); });
     }
     function start(isRetry) {
         if (running) return;
-        running = true; movedRun = 0; btn.disabled = true; msg.style.color = '';
-        msg.textContent = 'Moving…';
+        running = true; movedRun = 0; t0 = Date.now(); msg.textContent = ''; msg.style.color = '';
+        render('running');
         step(isRetry);
     }
-    if (btn) btn.addEventListener('click', function () { start(false); });
-    if (retry) retry.addEventListener('click', function () { retry.disabled = true; start(true); });
+
+    btn.addEventListener('click', function () { start(false); });
+    if (retry) retry.addEventListener('click', function () { start(true); });
+    pauseBtn.addEventListener('click', function () {
+        running = false;                                 // no further batches from this page
+        pauseBtn.disabled = true;
+        post({ action: 'tf2_storage_pause', state: 'pause' }).then(function (d) {
+            PAUSED_AT = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+            showCounts(d.counts);
+            stop('paused', 'Paused. A photo already on its way finishes first, so nothing is lost. Resume any time — it carries on where it stopped.');
+        }).catch(function (e) { msg.textContent = 'Could not pause: ' + e.message; msg.style.color = '#B91C1C'; })
+          .then(function () { pauseBtn.disabled = false; });
+    });
+    resumeBtn.addEventListener('click', function () {
+        resumeBtn.disabled = true;
+        post({ action: 'tf2_storage_pause', state: 'resume' }).then(function (d) {
+            PAUSED_AT = '';
+            showCounts(d.counts);
+            if (d.counts.local > 0) start(false); else stop('idle', 'Nothing left to move.');
+        }).catch(function (e) { msg.textContent = 'Could not resume: ' + e.message; msg.style.color = '#B91C1C'; })
+          .then(function () { resumeBtn.disabled = false; });
+    });
+    render(state);
 })();
 </script>

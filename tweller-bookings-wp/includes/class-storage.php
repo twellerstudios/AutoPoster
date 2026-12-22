@@ -31,6 +31,7 @@ class TwellerFlow2_Storage {
     const DB_VERSION  = '1';
     const CRON        = 'tweller_storage_move';
     const LOCK        = 'tf2_storage_lock';
+    const OPT_PAUSED  = 'tweller_flow_2_storage_paused'; // when moving was paused (0 = not paused)
     const LINK_WINDOW = 21600;   // signed links change every 6 hours…
     const LINK_LIFE   = 43200;   // …and each lasts 12, so a fresh one is good for at least 6
     const MAX_FAILS   = 3;
@@ -43,6 +44,7 @@ class TwellerFlow2_Storage {
         add_filter( 'cron_schedules', array( __CLASS__, 'cron_schedules' ) );
         add_action( self::CRON, array( __CLASS__, 'cron_move' ) );
         add_action( 'wp_ajax_tf2_storage_move', array( __CLASS__, 'ajax_move' ) );
+        add_action( 'wp_ajax_tf2_storage_pause', array( __CLASS__, 'ajax_pause' ) );
         add_action( 'admin_init', array( __CLASS__, 'handle_admin_post' ) );
         add_action( 'admin_menu', array( __CLASS__, 'admin_menu' ), 30 );
         add_action( 'init', array( __CLASS__, 'schedule' ), 20 );
@@ -589,8 +591,9 @@ class TwellerFlow2_Storage {
 
     /** Move photos for up to $seconds. Returns the run's summary. */
     public static function move_batch( $seconds = 20 ) {
-        $sum = array( 'moved' => 0, 'freed' => 0, 'errors' => array(), 'busy' => false );
+        $sum = array( 'moved' => 0, 'freed' => 0, 'errors' => array(), 'busy' => false, 'paused' => false );
         if ( ! self::active() ) { $sum['errors'][] = 'Photo storage is off or not set up.'; return $sum; }
+        if ( self::paused() ) { $sum['paused'] = true; return $sum; }
 
         // One mover at a time (admin page and background run).
         $now  = time();
@@ -606,6 +609,8 @@ class TwellerFlow2_Storage {
             $errors_this_round = 0;
             foreach ( $rows as $p ) {
                 if ( microtime( true ) - $start >= $seconds ) break;
+                // Pause takes effect between photos, not at the end of the batch.
+                if ( self::paused() ) { $sum['paused'] = true; break 2; }
                 $r = self::push_photo( $p );
                 if ( $r['ok'] ) {
                     $sum['moved']++;
@@ -647,7 +652,7 @@ class TwellerFlow2_Storage {
 
     public static function schedule() {
         $s    = self::settings();
-        $want = self::active() && ! empty( $s['auto_move'] );
+        $want = self::active() && ! empty( $s['auto_move'] ) && ! self::paused();
         $next = wp_next_scheduled( self::CRON );
         if ( $want && ! $next ) wp_schedule_event( time() + 60, 'tf2_five_minutes', self::CRON );
         if ( ! $want && $next ) wp_clear_scheduled_hook( self::CRON );
@@ -655,16 +660,41 @@ class TwellerFlow2_Storage {
 
     public static function cron_move() {
         $s = self::settings();
-        if ( ! self::active() || empty( $s['auto_move'] ) ) return;
+        if ( ! self::active() || empty( $s['auto_move'] ) || self::paused() ) return;
         if ( ! self::pending_rows( 1 ) ) return;
         self::move_batch( 45 );
+    }
+
+    /**
+     * When moving was paused (a timestamp), or 0. Read straight from the
+     * database so a batch already running sees a pause pressed elsewhere.
+     */
+    public static function paused() {
+        global $wpdb;
+        if ( empty( $wpdb->options ) ) return (int) get_option( self::OPT_PAUSED, 0 );
+        return (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", self::OPT_PAUSED ) );
+    }
+
+    /** Pause or resume moving older photos. New uploads still go to the bucket. */
+    public static function set_paused( $on ) {
+        if ( $on ) update_option( self::OPT_PAUSED, time(), false );
+        else delete_option( self::OPT_PAUSED );
+        wp_cache_delete( self::OPT_PAUSED, 'options' );
+        self::schedule();
+    }
+
+    public static function ajax_pause() {
+        if ( ! current_user_can( 'manage_options' ) ) wp_send_json_error( 'Not allowed', 403 );
+        check_ajax_referer( 'tf2_storage_move' );
+        self::set_paused( ( $_POST['state'] ?? '' ) === 'pause' );
+        wp_send_json_success( array( 'paused' => self::paused(), 'counts' => self::counts() ) );
     }
 
     public static function ajax_move() {
         if ( ! current_user_can( 'manage_options' ) ) wp_send_json_error( 'Not allowed', 403 );
         check_ajax_referer( 'tf2_storage_move' );
         if ( ! empty( $_POST['retry'] ) ) self::retry_stuck();
-        $sum = self::move_batch( 20 );
+        $sum = self::move_batch( 8 );   // short steps: live progress, quick to pause
         wp_send_json_success( array(
             'run'    => $sum,
             'counts' => self::counts(),

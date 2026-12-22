@@ -804,6 +804,10 @@ class TwellerFlow2_Print_Fulfillment {
 		$record['height_in'] = $h_in;
 
 		$src = self::resolve_source_path( $item['photo_url'] ?? '', $order_ref, $orig );
+		if ( $src === '' && class_exists( 'TwellerFlow2_Gallery' ) ) {
+			// Gallery photos kept in the storage bucket.
+			$src = TwellerFlow2_Gallery::local_copy_for_url( $item['photo_url'] ?? '' );
+		}
 		if ( $src === '' ) {
 			$record['error'] = 'Source image could not be found in the uploads folder.';
 			return $record;

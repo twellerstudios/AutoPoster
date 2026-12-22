@@ -256,45 +256,24 @@ class TwellerFlow2_Gallery_Favorites {
             return new WP_Error( 'empty', 'You have not liked any photos yet.', array( 'status' => 404 ) );
         }
 
-        $gallery_dir = TwellerFlow2_Gallery::get_gallery_dir( $session->tracking_code );
-        $zip_name    = sanitize_file_name( $session->client_name . '-favourites' ) . '.zip';
-        // Per-request build path. The old shared path was keyed only on the
-        // client name, so two VISITORS of the same gallery downloading their
-        // own favourites at once collided on one file.
-        $zip_path    = TwellerFlow2_Gallery::temp_zip_path( $gallery_dir );
+        $zip_name = sanitize_file_name( $session->client_name . '-favourites' ) . '.zip';
 
-        $needed = 0;
-        foreach ( $liked as $filename ) $needed += (int) @filesize( trailingslashit( $gallery_dir ) . $filename );
-        $room = TwellerFlow2_Storage_Guard::ensure_room( $needed );
-        if ( is_wp_error( $room ) ) return $room;
-
-        if ( ! class_exists( 'ZipArchive' ) ) {
-            return new WP_Error( 'no_zip', 'Downloads are unavailable on this server.', array( 'status' => 500 ) );
+        // Liked filenames → photo rows (on the server or in the storage bucket).
+        $wanted = array_flip( $liked );
+        $photos = array();
+        foreach ( TwellerFlow2_Gallery::get_photos( $session->id ) as $p ) {
+            if ( isset( $wanted[ $p->filename ] ) ) { $photos[] = $p; unset( $wanted[ $p->filename ] ); }
         }
-
-        TwellerFlow2_Gallery::prepare_for_large_download();
-
-        $zip = new ZipArchive();
-        if ( $zip->open( $zip_path, ZipArchive::CREATE | ZipArchive::OVERWRITE ) !== true ) {
-            return new WP_Error( 'zip_failed', 'Could not build your download. Please try again.', array( 'status' => 500 ) );
-        }
-        $added = 0;
-        foreach ( $liked as $filename ) {
-            $file_path = trailingslashit( $gallery_dir ) . $filename;
-            if ( file_exists( $file_path ) ) { $zip->addFile( $file_path, $filename ); $added++; }
-        }
-        $zip->close();
-
-        if ( $added === 0 ) {
-            @unlink( $zip_path );
+        $entries = TwellerFlow2_Gallery::zip_entries( $session->tracking_code, $photos );
+        if ( empty( $entries ) ) {
             return new WP_Error( 'empty', 'Your liked photos could not be found.', array( 'status' => 404 ) );
         }
 
         if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
-            TwellerFlow2_Client_Activity::log( $session->id, $session->tracking_code, 'liked_downloaded', $added . ' liked photos' );
+            TwellerFlow2_Client_Activity::log( $session->id, $session->tracking_code, 'liked_downloaded', count( $entries ) . ' liked photos' );
         }
 
-        TwellerFlow2_Gallery::stream_zip( $zip_path, $zip_name, $request->get_param( 'dl' ) );
+        TwellerFlow2_Zip_Stream::send( $entries, $zip_name, $request->get_param( 'dl' ) );
     }
 
     /** GET /gallery/{code}/favorites — admin JSON (also powers the app later). */
@@ -325,6 +304,7 @@ class TwellerFlow2_Gallery_Favorites {
         ) );
         if ( ! is_array( $rows ) ) $rows = array();
 
+        $urls        = TwellerFlow2_Gallery::urls_by_filename( $session );
         $gallery_url = TwellerFlow2_Gallery::get_gallery_url( $session->tracking_code );
         $likes_table = self::likes_table();
         $out = array();
@@ -341,8 +321,8 @@ class TwellerFlow2_Gallery_Favorites {
                 $photos[] = array(
                     'photo_id'  => (int) $l->photo_id,
                     'filename'  => $l->filename,
-                    'thumb_url' => $gallery_url . '/thumbs/' . rawurlencode( $l->filename ),
-                    'url'       => $gallery_url . '/' . rawurlencode( $l->filename ),
+                    'thumb_url' => $urls[ $l->filename ]['thumb_url'] ?? $gallery_url . '/thumbs/' . rawurlencode( $l->filename ),
+                    'url'       => $urls[ $l->filename ]['url'] ?? $gallery_url . '/' . rawurlencode( $l->filename ),
                 );
             }
 
@@ -373,6 +353,7 @@ class TwellerFlow2_Gallery_Favorites {
         ) );
         if ( ! is_array( $rows ) ) $rows = array();
 
+        $urls        = TwellerFlow2_Gallery::urls_by_filename( $session );
         $gallery_url = TwellerFlow2_Gallery::get_gallery_url( $session->tracking_code );
         $out = array();
         foreach ( $rows as $r ) {
@@ -380,8 +361,8 @@ class TwellerFlow2_Gallery_Favorites {
                 'photo_id'  => (int) $r->photo_id,
                 'filename'  => $r->filename,
                 'likes'     => (int) $r->likes,
-                'thumb_url' => $gallery_url . '/thumbs/' . rawurlencode( $r->filename ),
-                'url'       => $gallery_url . '/' . rawurlencode( $r->filename ),
+                'thumb_url' => $urls[ $r->filename ]['thumb_url'] ?? $gallery_url . '/thumbs/' . rawurlencode( $r->filename ),
+                'url'       => $urls[ $r->filename ]['url'] ?? $gallery_url . '/' . rawurlencode( $r->filename ),
             );
         }
         return $out;

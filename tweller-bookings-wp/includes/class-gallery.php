@@ -152,12 +152,12 @@ class TwellerFlow2_Gallery {
         $pos_x = isset( $parts[0] ) ? floatval( $parts[0] ) : 50;
         $pos_y = isset( $parts[1] ) ? floatval( $parts[1] ) : 50;
 
-        $gallery_url = self::get_gallery_url( $session->tracking_code );
+        $urls = self::photo_urls( $session->tracking_code, $photo );
 
         return array(
             'photo_id'  => (int) $photo->id,
-            'url'       => $gallery_url . '/' . $photo->filename,
-            'thumb_url' => $gallery_url . '/thumbs/' . $photo->filename,
+            'url'       => $urls['url'],
+            'thumb_url' => $urls['thumb_url'],
             'pos_x'     => $pos_x,
             'pos_y'     => $pos_y,
             'position'  => $pos_x . '% ' . $pos_y . '%',
@@ -180,11 +180,12 @@ class TwellerFlow2_Gallery {
         if ( ! $photo ) return false;
 
         $gallery_dir = self::get_gallery_dir( $session->tracking_code );
-        $source = $gallery_dir . '/' . $photo->filename;
-        if ( ! file_exists( $source ) ) return false;
+        $local = self::local_file( $session->tracking_code, $photo );
+        if ( is_wp_error( $local ) ) return false;
+        $source = $local['path'];
 
         $editor = wp_get_image_editor( $source );
-        if ( is_wp_error( $editor ) ) return false;
+        if ( is_wp_error( $editor ) ) { if ( $local['temp'] ) @unlink( $source ); return false; }
 
         $size = $editor->get_size();
         $src_w = $size['width'];
@@ -208,7 +209,9 @@ class TwellerFlow2_Gallery {
 
         $editor->crop( $crop_x, $crop_y, $crop_w, $crop_h, 1200, 630 );
         $editor->set_quality( 82 );
+        wp_mkdir_p( $gallery_dir );
         $saved = $editor->save( $gallery_dir . '/og-cover.jpg', 'image/jpeg' );
+        if ( $local['temp'] ) @unlink( $source );
 
         return ! is_wp_error( $saved );
     }
@@ -278,6 +281,23 @@ class TwellerFlow2_Gallery {
         // Store in database
         $photo_id = self::insert_photo( $session->id, $session_code, $filename );
 
+        // Size + CRC now, while the file is here: downloads stream as ZIPs
+        // without re-reading every photo first.
+        global $wpdb;
+        $wpdb->update( $wpdb->prefix . 'tweller_gallery_photos', array(
+            'file_size' => (int) filesize( $dest ),
+            'crc32'     => hash_file( 'crc32b', $dest ),
+        ), array( 'id' => $photo_id ) );
+
+        // Into the storage bucket, freeing the server copy. If the bucket
+        // can't be reached the photo stays here and moves in the background.
+        $stored = 'server';
+        if ( $photo_id && class_exists( 'TwellerFlow2_Storage' ) && TwellerFlow2_Storage::active() ) {
+            $row  = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$wpdb->prefix}tweller_gallery_photos WHERE id = %d", $photo_id ) );
+            $push = $row ? TwellerFlow2_Storage::push_photo( $row ) : array( 'ok' => false );
+            $stored = ! empty( $push['ok'] ) ? 'bucket' : 'server';
+        }
+
         // Update gallery URL on the session
         $tracker_url = get_option( 'tweller_flow_2_tracker_page', '' );
         if ( $tracker_url ) {
@@ -289,6 +309,7 @@ class TwellerFlow2_Gallery {
             'ok'       => true,
             'photo_id' => $photo_id,
             'filename' => $filename,
+            'stored'   => $stored,
         );
     }
 
@@ -386,15 +407,15 @@ class TwellerFlow2_Gallery {
         }
 
         $photos = self::get_photos( $session->id );
-        $gallery_url = self::get_gallery_url( $code );
 
         $photo_list = array();
         foreach ( $photos as $photo ) {
+            $urls = self::photo_urls( $code, $photo );
             $photo_list[] = array(
                 'id'        => $photo->id,
                 'filename'  => $photo->filename,
-                'url'       => $gallery_url . '/' . $photo->filename,
-                'thumb_url' => $gallery_url . '/thumbs/' . $photo->filename,
+                'url'       => $urls['url'],
+                'thumb_url' => $urls['thumb_url'],
             );
         }
 
@@ -449,6 +470,19 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'not_found', 'Not found', array( 'status' => 404 ) );
         }
 
+        $photo = self::get_photo_by_filename( $session->id, $filename );
+
+        // In the storage bucket: hand the browser a short-lived link that
+        // saves the file under its name.
+        if ( $photo && self::in_bucket( $photo ) ) {
+            if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
+                TwellerFlow2_Client_Activity::log( $session->id, $code, 'photo_downloaded', $filename );
+            }
+            nocache_headers();
+            header( 'Location: ' . TwellerFlow2_Storage::download_url( $photo->remote_key, $photo->filename ), true, 302 );
+            exit;
+        }
+
         $file_path = self::get_gallery_dir( $code ) . '/' . $filename;
         if ( ! file_exists( $file_path ) ) {
             return new WP_Error( 'not_found', 'Photo not found', array( 'status' => 404 ) );
@@ -474,46 +508,25 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'not_found', 'Not found', array( 'status' => 404 ) );
         }
 
-        $gallery_dir = self::get_gallery_dir( $code );
         $photos = self::get_photos( $session->id );
         if ( empty( $photos ) ) {
             return new WP_Error( 'empty', 'No photos in gallery', array( 'status' => 404 ) );
         }
 
+        // Streamed straight to the browser from wherever each photo lives —
+        // nothing is built on the server's disk first.
+        $entries = self::zip_entries( $code, $photos );
+        if ( empty( $entries ) ) {
+            return new WP_Error( 'empty', 'The photos in this gallery could not be found.', array( 'status' => 404 ) );
+        }
+
         // Track download
         if ( class_exists( 'TwellerFlow2_Client_Activity' ) ) {
-            TwellerFlow2_Client_Activity::log( $session->id, $code, 'all_downloaded', count( $photos ) . ' photos' );
+            TwellerFlow2_Client_Activity::log( $session->id, $code, 'all_downloaded', count( $entries ) . ' photos' );
         }
 
-        // The name the visitor sees, and a build path unique to THIS request.
-        // A shared path meant two people downloading at once wrote to one file
-        // and the first to finish deleted it from under the second.
         $zip_name = sanitize_file_name( $session->client_name ) . '-photos.zip';
-
-        // The zip is a full copy of the gallery; never let it fill the disk.
-        $needed = 0;
-        foreach ( $photos as $photo ) $needed += (int) @filesize( $gallery_dir . '/' . $photo->filename );
-        $room = TwellerFlow2_Storage_Guard::ensure_room( $needed );
-        if ( is_wp_error( $room ) ) return $room;
-
-        $zip_path = self::temp_zip_path( $gallery_dir );
-
-        self::prepare_for_large_download();
-
-        $zip = new ZipArchive();
-        if ( $zip->open( $zip_path, ZipArchive::CREATE | ZipArchive::OVERWRITE ) !== true ) {
-            return new WP_Error( 'zip_failed', 'Could not create zip file', array( 'status' => 500 ) );
-        }
-
-        foreach ( $photos as $photo ) {
-            $file_path = $gallery_dir . '/' . $photo->filename;
-            if ( file_exists( $file_path ) ) {
-                $zip->addFile( $file_path, $photo->filename );
-            }
-        }
-        $zip->close();
-
-        self::stream_zip( $zip_path, $zip_name, $request->get_param( 'dl' ) );
+        TwellerFlow2_Zip_Stream::send( $entries, $zip_name, $request->get_param( 'dl' ) );
     }
 
     /**
@@ -579,10 +592,8 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'not_found', 'Photo not found', array( 'status' => 404 ) );
         }
 
-        // Delete files
-        $gallery_dir = self::get_gallery_dir( $code );
-        @unlink( $gallery_dir . '/' . $photo->filename );
-        @unlink( $gallery_dir . '/thumbs/' . $photo->filename );
+        // Delete files (server and bucket)
+        self::delete_photo_files( $photo->session_code ?: $code, array( $photo ) );
 
         // Delete DB record
         $wpdb->delete( $table, array( 'id' => $photo_id ) );
@@ -601,20 +612,20 @@ class TwellerFlow2_Gallery {
         }
 
         global $wpdb;
-        $table       = $wpdb->prefix . 'tweller_gallery_photos';
-        $gallery_dir = self::get_gallery_dir( $code );
-        $deleted     = 0;
+        $table   = $wpdb->prefix . 'tweller_gallery_photos';
+        $deleted = 0;
+        $gone    = array();
 
         foreach ( $photo_ids as $photo_id ) {
             $photo_id = intval( $photo_id );
             $photo = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $table WHERE id = %d AND session_code = %s", $photo_id, $code ) );
             if ( ! $photo ) continue;
 
-            @unlink( $gallery_dir . '/' . $photo->filename );
-            @unlink( $gallery_dir . '/thumbs/' . $photo->filename );
+            $gone[] = $photo;
             $wpdb->delete( $table, array( 'id' => $photo_id ) );
             $deleted++;
         }
+        self::delete_photo_files( $code, $gone );
 
         return rest_ensure_response( array( 'ok' => true, 'deleted' => $deleted ) );
     }
@@ -699,9 +710,14 @@ class TwellerFlow2_Gallery {
             filename varchar(255) NOT NULL,
             sort_order int DEFAULT 0,
             uploaded_at datetime DEFAULT CURRENT_TIMESTAMP,
+            storage varchar(10) NOT NULL DEFAULT 'local',
+            remote_key varchar(500) NOT NULL DEFAULT '',
+            file_size bigint(20) unsigned NOT NULL DEFAULT 0,
+            crc32 varchar(8) NOT NULL DEFAULT '',
             PRIMARY KEY (id),
             KEY session_id (session_id),
-            KEY session_code (session_code)
+            KEY session_code (session_code),
+            KEY storage (storage)
         ) $charset_collate;";
 
         require_once( ABSPATH . 'wp-admin/includes/upgrade.php' );
@@ -748,6 +764,140 @@ class TwellerFlow2_Gallery {
     }
 
     // ── File Helpers ───────────────────────────────────
+
+    /** Is this photo row's file in the storage bucket (rather than on the server)? */
+    public static function in_bucket( $photo ) {
+        return isset( $photo->storage ) && $photo->storage === 's3' && ! empty( $photo->remote_key )
+            && class_exists( 'TwellerFlow2_Storage' ) && TwellerFlow2_Storage::configured();
+    }
+
+    /** Full-size and thumbnail addresses for a photo row, wherever it is stored. */
+    public static function photo_urls( $session_code, $photo ) {
+        if ( self::in_bucket( $photo ) ) {
+            return array(
+                'url'       => TwellerFlow2_Storage::url( $photo->remote_key ),
+                'thumb_url' => TwellerFlow2_Storage::url( TwellerFlow2_Storage::thumb_key( $photo->remote_key ) ),
+            );
+        }
+        $base = self::get_gallery_url( $session_code );
+        $file = rawurlencode( $photo->filename );
+        return array( 'url' => $base . '/' . $file, 'thumb_url' => $base . '/thumbs/' . $file );
+    }
+
+    /** filename => [ url, thumb_url ] for a whole gallery (for code that only knows filenames). */
+    public static function urls_by_filename( $session ) {
+        static $cache = array();
+        $sid = (int) $session->id;
+        if ( ! isset( $cache[ $sid ] ) ) {
+            $cache[ $sid ] = array();
+            foreach ( self::get_photos( $sid ) as $p ) $cache[ $sid ][ $p->filename ] = self::photo_urls( $session->tracking_code, $p );
+        }
+        return $cache[ $sid ];
+    }
+
+    public static function get_photo_by_filename( $session_id, $filename ) {
+        global $wpdb;
+        return $wpdb->get_row( $wpdb->prepare(
+            "SELECT * FROM {$wpdb->prefix}tweller_gallery_photos WHERE session_id = %d AND filename = %s ORDER BY id DESC LIMIT 1",
+            $session_id, $filename
+        ) );
+    }
+
+    /**
+     * A file on the server's disk for this photo: the gallery copy, or a
+     * temporary download from the bucket (delete it when done if 'temp').
+     * Returns [ path, temp ] or WP_Error.
+     */
+    public static function local_file( $session_code, $photo ) {
+        if ( self::in_bucket( $photo ) ) {
+            if ( ! function_exists( 'wp_tempnam' ) ) require_once ABSPATH . 'wp-admin/includes/file.php';
+            $tmp = wp_tempnam( 'tf2-' . $photo->filename );
+            if ( ! $tmp ) return new WP_Error( 'tmp', 'No temporary folder on the server.' );
+            $got = TwellerFlow2_Storage::get_to_file( $photo->remote_key, $tmp );
+            if ( is_wp_error( $got ) ) return $got;
+            return array( 'path' => $tmp, 'temp' => true );
+        }
+        $path = self::get_gallery_dir( $session_code ) . '/' . $photo->filename;
+        if ( ! is_file( $path ) ) return new WP_Error( 'not_found', 'Photo not found: ' . $photo->filename );
+        return array( 'path' => $path, 'temp' => false );
+    }
+
+    /**
+     * A local copy of the gallery photo at a bucket address (as saved on a
+     * print order), for building print files. '' when the address isn't one
+     * of ours. The copy is deleted when the request ends.
+     */
+    public static function local_copy_for_url( $url ) {
+        if ( ! class_exists( 'TwellerFlow2_Storage' ) ) return '';
+        $key = TwellerFlow2_Storage::key_from_url( $url );
+        if ( strpos( $key, 'galleries/' ) !== 0 ) return '';
+        if ( strpos( $key, '/thumbs/' ) !== false ) $key = str_replace( '/thumbs/', '/', $key );
+        global $wpdb;
+        $photo = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$wpdb->prefix}tweller_gallery_photos WHERE remote_key = %s LIMIT 1", $key ) );
+        if ( ! $photo || ! self::in_bucket( $photo ) ) return '';
+        $tmp = self::local_file( $photo->session_code, $photo );
+        if ( is_wp_error( $tmp ) ) return '';
+        if ( $tmp['temp'] ) {
+            $p = $tmp['path'];
+            register_shutdown_function( function () use ( $p ) { @unlink( $p ); } );
+        }
+        return $tmp['path'];
+    }
+
+    /** Remove photos' files from the server and the bucket. */
+    public static function delete_photo_files( $session_code, $photos ) {
+        $dir  = self::get_gallery_dir( $session_code );
+        $keys = array();
+        foreach ( (array) $photos as $p ) {
+            if ( ! $p ) continue;
+            @unlink( $dir . '/' . $p->filename );
+            @unlink( $dir . '/thumbs/' . $p->filename );
+            if ( ! empty( $p->remote_key ) && class_exists( 'TwellerFlow2_Storage' ) && TwellerFlow2_Storage::configured() ) {
+                $keys[] = $p->remote_key;
+                $keys[] = TwellerFlow2_Storage::thumb_key( $p->remote_key );
+            }
+        }
+        if ( $keys ) TwellerFlow2_Storage::delete_many( $keys );
+    }
+
+    /**
+     * ZIP entries (see TwellerFlow2_Zip_Stream) for photo rows. $names maps
+     * photo id => path inside the zip (default: the filename). Photos that
+     * can't be found are left out.
+     */
+    public static function zip_entries( $session_code, $photos, $names = array() ) {
+        global $wpdb;
+        $table   = $wpdb->prefix . 'tweller_gallery_photos';
+        $dir     = self::get_gallery_dir( $session_code );
+        $entries = array();
+        foreach ( (array) $photos as $p ) {
+            $name = $names[ $p->id ] ?? $p->filename;
+            $time = ! empty( $p->uploaded_at ) ? (int) strtotime( $p->uploaded_at ) : time();
+            if ( self::in_bucket( $p ) ) {
+                $size = (int) $p->file_size;
+                $crc  = (string) $p->crc32;
+                if ( $size <= 0 || strlen( $crc ) !== 8 ) {
+                    // Size/CRC unknown (shouldn't happen): read it once and remember.
+                    $tmp = self::local_file( $session_code, $p );
+                    if ( is_wp_error( $tmp ) ) continue;
+                    $size = (int) filesize( $tmp['path'] );
+                    $crc  = hash_file( 'crc32b', $tmp['path'] );
+                    @unlink( $tmp['path'] );
+                    $wpdb->update( $table, array( 'file_size' => $size, 'crc32' => $crc ), array( 'id' => $p->id ) );
+                }
+                $entries[] = array( 'name' => $name, 'size' => $size, 'crc' => $crc, 'time' => $time,
+                    'read' => TwellerFlow2_Storage::zip_reader( $p->remote_key ) );
+            } else {
+                $path = $dir . '/' . $p->filename;
+                if ( ! is_file( $path ) ) continue;
+                $size = (int) filesize( $path );
+                $crc  = ( strlen( (string) ( $p->crc32 ?? '' ) ) === 8 && (int) ( $p->file_size ?? 0 ) === $size ) ? $p->crc32 : hash_file( 'crc32b', $path );
+                $entries[] = array( 'name' => $name, 'size' => $size, 'crc' => $crc, 'time' => $time,
+                    'read' => TwellerFlow2_Zip_Stream::file_reader( $path ) );
+            }
+        }
+        return $entries;
+    }
 
     public static function get_gallery_dir( $session_code ) {
         $upload_dir = wp_upload_dir();
@@ -816,9 +966,12 @@ class TwellerFlow2_Gallery {
         $dir      = self::get_gallery_dir( $session_code );
         $dir_size = 0;
         if ( is_dir( $dir ) ) {
-            foreach ( glob( $dir . '/*.{jpg,jpeg,png,webp}', GLOB_BRACE ) as $f ) {
+            foreach ( (array) glob( $dir . '/*.{jpg,jpeg,png,webp}', GLOB_BRACE ) as $f ) {
                 $dir_size += filesize( $f );
             }
+        }
+        foreach ( $photos as $p ) {
+            if ( self::in_bucket( $p ) ) $dir_size += (int) $p->file_size;
         }
 
         return array(

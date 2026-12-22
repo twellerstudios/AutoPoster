@@ -2642,7 +2642,7 @@ if ( count( $parts ) !== 2 ) {
 				'name'  => (string) ( isset( $it['product_name'] ) ? $it['product_name'] : 'Print' ),
 				'qty'   => max( 1, (int) ( isset( $it['qty'] ) ? $it['qty'] : 1 ) ),
 				'file'  => (string) ( isset( $it['filename'] ) ? $it['filename'] : '' ),
-				'thumb' => esc_url_raw( (string) ( isset( $it['thumb_url'] ) && $it['thumb_url'] !== '' ? $it['thumb_url'] : ( isset( $it['photo_url'] ) ? $it['photo_url'] : '' ) ) ),
+				'thumb' => esc_url_raw( self::fresh( (string) ( isset( $it['thumb_url'] ) && $it['thumb_url'] !== '' ? $it['thumb_url'] : ( isset( $it['photo_url'] ) ? $it['photo_url'] : '' ) ) ) ),
 			);
 		}
 
@@ -4106,5 +4106,10 @@ if ( count( $parts ) !== 2 ) {
 		}
 
 		return self::mail( (string) $row->email, $subject, $body );
+	}
+
+	/** Saved photo addresses from the storage bucket, re-signed for showing. */
+	private static function fresh( $url ) {
+		return class_exists( 'TwellerFlow2_Storage' ) ? TwellerFlow2_Storage::fresh_url( $url ) : $url;
 	}
 }

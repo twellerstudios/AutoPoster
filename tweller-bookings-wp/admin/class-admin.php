@@ -432,11 +432,7 @@ class TwellerFlow2_Admin {
             $session = TwellerFlow2_Session::get( $session_id );
             if ( $session ) {
                 $photos = TwellerFlow2_Gallery::get_photos( $session_id );
-                $gallery_dir = TwellerFlow2_Gallery::get_gallery_dir( $session->tracking_code );
-                foreach ( $photos as $photo ) {
-                    @unlink( $gallery_dir . '/' . $photo->filename );
-                    @unlink( $gallery_dir . '/thumbs/' . $photo->filename );
-                }
+                TwellerFlow2_Gallery::delete_photo_files( $session->tracking_code, $photos );
                 global $wpdb;
                 $wpdb->delete( $wpdb->prefix . 'tweller_gallery_photos', array( 'session_id' => $session_id ) );
                 delete_option( 'tweller_gallery_pw_' . $session_id );

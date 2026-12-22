@@ -1823,6 +1823,14 @@
             var url = lbDownload.getAttribute('data-url');
             var filename = lbDownload.getAttribute('data-filename');
             if (url && filename) {
+                // Photos kept in the storage bucket live on another address the
+                // page can't fetch; the server hands back a link that saves the
+                // file (and logs the download itself).
+                var sameSite = url.charAt(0) === '/' || url.indexOf(location.origin + '/') === 0;
+                if (!sameSite) {
+                    window.location.assign(galleryUrl + code + '/download?file=' + encodeURIComponent(filename));
+                    return;
+                }
                 forceDownload(url, filename);
                 trackActivity('photo_downloaded', filename);
             }

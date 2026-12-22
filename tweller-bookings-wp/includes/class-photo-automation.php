@@ -121,6 +121,7 @@ class TwellerFlow2_Photo_Automation {
 
         // Gallery files + rows
         if ( class_exists( 'TwellerFlow2_Gallery' ) ) {
+            TwellerFlow2_Gallery::delete_photo_files( $code, TwellerFlow2_Gallery::get_photos( $session->id ) );
             self::delete_dir( TwellerFlow2_Gallery::get_gallery_dir( $code ) );
             $wpdb->delete( $wpdb->prefix . 'tweller_gallery_photos', array( 'session_id' => $session->id ) );
             delete_option( 'tweller_gallery_pw_' . $session->id );
@@ -172,15 +173,15 @@ class TwellerFlow2_Photo_Automation {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
 
-        $photos      = TwellerFlow2_Gallery::get_photos( $session->id );
-        $gallery_url = TwellerFlow2_Gallery::get_gallery_url( $code );
-        $list = array();
+        $photos = TwellerFlow2_Gallery::get_photos( $session->id );
+        $list   = array();
         foreach ( $photos as $p ) {
+            $urls   = TwellerFlow2_Gallery::photo_urls( $code, $p );
             $list[] = array(
                 'id'        => (int) $p->id,
                 'filename'  => $p->filename,
-                'url'       => $gallery_url . '/' . $p->filename,
-                'thumb_url' => $gallery_url . '/thumbs/' . $p->filename,
+                'url'       => $urls['url'],
+                'thumb_url' => $urls['thumb_url'],
             );
         }
 
@@ -214,9 +215,9 @@ class TwellerFlow2_Photo_Automation {
         }
 
         global $wpdb;
-        $table       = $wpdb->prefix . 'tweller_gallery_photos';
-        $gallery_dir = TwellerFlow2_Gallery::get_gallery_dir( $code );
-        $deleted     = 0;
+        $table   = $wpdb->prefix . 'tweller_gallery_photos';
+        $deleted = 0;
+        $gone    = array();
 
         foreach ( $ids as $photo_id ) {
             $photo_id = intval( $photo_id );
@@ -224,11 +225,11 @@ class TwellerFlow2_Photo_Automation {
                 "SELECT * FROM $table WHERE id = %d AND session_id = %d", $photo_id, $session->id
             ));
             if ( ! $photo ) continue;
-            @unlink( $gallery_dir . '/' . $photo->filename );
-            @unlink( $gallery_dir . '/thumbs/' . $photo->filename );
+            $gone[] = $photo;
             $wpdb->delete( $table, array( 'id' => $photo_id ) );
             $deleted++;
         }
+        TwellerFlow2_Gallery::delete_photo_files( $code, $gone );
 
         return rest_ensure_response( array( 'ok' => true, 'deleted' => $deleted ) );
     }

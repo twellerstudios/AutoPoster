@@ -1776,9 +1776,16 @@ class TwellerFlow2_Prints {
 
             $photo_url = esc_url_raw( (string) ( $row['photo_url'] ?? '' ) );
             $thumb_url = esc_url_raw( (string) ( $row['thumb_url'] ?? '' ) );
+            // Gallery photos in the storage bucket count as ours too; they're
+            // saved without their expiring signature and re-signed on display.
+            $bucket = class_exists( 'TwellerFlow2_Storage' );
+            if ( $bucket ) {
+                $photo_url = TwellerFlow2_Storage::canonical_url( $photo_url );
+                $thumb_url = TwellerFlow2_Storage::canonical_url( $thumb_url );
+            }
             if ( $require_upload_urls ) {
-                if ( $photo_url !== '' && strpos( $photo_url, $base_url ) !== 0 ) $photo_url = '';
-                if ( $thumb_url !== '' && strpos( $thumb_url, $base_url ) !== 0 ) $thumb_url = '';
+                if ( $photo_url !== '' && strpos( $photo_url, $base_url ) !== 0 && ! ( $bucket && TwellerFlow2_Storage::owns_url( $photo_url ) ) ) $photo_url = '';
+                if ( $thumb_url !== '' && strpos( $thumb_url, $base_url ) !== 0 && ! ( $bucket && TwellerFlow2_Storage::owns_url( $thumb_url ) ) ) $thumb_url = '';
             }
 
             $items[] = array(
@@ -2062,10 +2069,10 @@ class TwellerFlow2_Prints {
             if ( $pid > 0 ) $wanted[ $pid ] = true;
         }
 
-        $gallery_url = TwellerFlow2_Gallery::get_gallery_url( $session->tracking_code );
-        $items       = array();
+        $items = array();
         foreach ( $photos as $photo ) {
             if ( ! empty( $wanted ) && empty( $wanted[ (int) $photo->id ] ) ) continue;
+            $urls    = TwellerFlow2_Gallery::photo_urls( $session->tracking_code, $photo );
             $items[] = array(
                 'product_id'   => (string) $product['id'],
                 'product_name' => (string) $product['name'],
@@ -2074,8 +2081,8 @@ class TwellerFlow2_Prints {
                 'qty'          => $qty,
                 'filename'     => (string) $photo->filename,
                 'photo_id'     => (int) $photo->id,
-                'photo_url'    => $gallery_url . '/' . rawurlencode( $photo->filename ),
-                'thumb_url'    => $gallery_url . '/thumbs/' . rawurlencode( $photo->filename ),
+                'photo_url'    => TwellerFlow2_Storage::canonical_url( $urls['url'] ),
+                'thumb_url'    => TwellerFlow2_Storage::canonical_url( $urls['thumb_url'] ),
                 'crop'         => null,
             );
         }

@@ -50,14 +50,14 @@ class TwellerFlow2_Social_Dashboard {
         $out = array();
         foreach ( $rows as $s ) {
             $info  = TwellerFlow2_Social_Posting::info( $s );
-            $thumb = $wpdb->get_col( $wpdb->prepare( "SELECT filename FROM $pt WHERE session_id = %d ORDER BY sort_order ASC LIMIT 4", $s->id ) );
-            $base  = TwellerFlow2_Gallery::get_gallery_url( $s->tracking_code );
+            $thumb = (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $pt WHERE session_id = %d ORDER BY sort_order ASC LIMIT 4", $s->id ) );
+            $code  = $s->tracking_code;
             $out[] = array(
                 'session' => $s,
                 'info'    => $info,
                 'group'   => self::group( $info ),
                 'count'   => (int) $s->photo_count,
-                'thumbs'  => array_map( function ( $f ) use ( $base ) { return $base . '/thumbs/' . rawurlencode( $f ); }, $thumb ),
+                'thumbs'  => array_map( function ( $p ) use ( $code ) { $u = TwellerFlow2_Gallery::photo_urls( $code, $p ); return $u['thumb_url']; }, $thumb ),
                 'picked'  => count( $basket[ (int) $s->id ] ?? array() ),
             );
         }
@@ -65,9 +65,10 @@ class TwellerFlow2_Social_Dashboard {
     }
 
     public static function photos( $session ) {
-        $base = TwellerFlow2_Gallery::get_gallery_url( $session->tracking_code );
-        return array_map( function ( $p ) use ( $base ) {
-            return array( 'id' => (int) $p->id, 'file' => $p->filename, 'thumb' => $base . '/thumbs/' . rawurlencode( $p->filename ), 'full' => $base . '/' . rawurlencode( $p->filename ) );
+        $code = $session->tracking_code;
+        return array_map( function ( $p ) use ( $code ) {
+            $u = TwellerFlow2_Gallery::photo_urls( $code, $p );
+            return array( 'id' => (int) $p->id, 'file' => $p->filename, 'thumb' => $u['thumb_url'], 'full' => $u['url'], 'row' => $p );
         }, (array) TwellerFlow2_Gallery::get_photos( $session->id ) );
     }
 
@@ -138,30 +139,29 @@ class TwellerFlow2_Social_Dashboard {
         check_admin_referer( 'tf2_post_download' );
         $b = self::basket();
         if ( ! $b ) { wp_safe_redirect( self::url() ); exit; }
-        if ( ! class_exists( 'ZipArchive' ) ) wp_die( 'Zip is not available on this server.' );
 
-        $mark = ! empty( $_POST['mark'] );
-        $dir  = wp_upload_dir()['basedir'];
-        $zip_path = trailingslashit( $dir ) . '.tf2-post-' . wp_generate_password( 16, false ) . '.zip';
-        $zip = new ZipArchive();
-        if ( $zip->open( $zip_path, ZipArchive::CREATE ) !== true ) wp_die( 'Could not build the zip.' );
-
-        $added = 0;
+        // Streamed as it's read, from the server or the storage bucket.
+        $mark    = ! empty( $_POST['mark'] );
+        $entries = array();
         foreach ( $b as $sid => $ids ) {
             $s = TwellerFlow2_Session::get( (int) $sid );
             if ( ! $s ) continue;
             $info = TwellerFlow2_Social_Posting::info( $s );
             if ( $info['limit'] === 0 ) continue;
             $folder = sanitize_file_name( trim( $s->client_name . ' ' . $s->session_date ) ) ?: 'album-' . (int) $sid;
-            $gdir   = TwellerFlow2_Gallery::get_gallery_dir( $s->tracking_code );
-            $done   = array();
-            foreach ( self::photos( $s ) as $p ) {
-                if ( ! in_array( $p['id'], array_map( 'intval', $ids ), true ) ) continue;
-                $path = $gdir . '/' . $p['file'];
-                if ( ! is_file( $path ) ) continue;
-                $zip->addFile( $path, $folder . '/' . $p['file'] );
-                $done[] = $p['id']; $added++;
+            $want   = array_map( 'intval', (array) $ids );
+            $rows   = array();
+            $names  = array();
+            foreach ( (array) TwellerFlow2_Gallery::get_photos( $s->id ) as $p ) {
+                if ( ! in_array( (int) $p->id, $want, true ) ) continue;
+                $rows[] = $p;
+                $names[ $p->id ] = $folder . '/' . $p->filename;
             }
+            $found = TwellerFlow2_Gallery::zip_entries( $s->tracking_code, $rows, $names );
+            $entries = array_merge( $entries, $found );
+            $done = array();
+            $in   = array_flip( array_map( function ( $e ) { return $e['name']; }, $found ) );
+            foreach ( $rows as $p ) if ( isset( $in[ $names[ $p->id ] ] ) ) $done[] = (int) $p->id;
             if ( $mark && $done ) {
                 $posted = TwellerFlow2_Social_Posting::posted( $s->id );
                 $room   = $info['limit'] === null ? PHP_INT_MAX : max( 0, $info['limit'] - count( $posted ) );
@@ -173,11 +173,9 @@ class TwellerFlow2_Social_Dashboard {
                 update_option( TwellerFlow2_Social_Posting::OPT_POSTED . (int) $s->id, $posted, false );
             }
         }
-        $zip->close();
-        if ( ! $added || ! is_file( $zip_path ) ) { @unlink( $zip_path ); wp_die( 'None of the selected photos could be found on the server.' ); }
+        if ( ! $entries ) wp_die( 'None of the selected photos could be found.' );
         self::save_basket( array() );
-        TwellerFlow2_Gallery::prepare_for_large_download();
-        TwellerFlow2_Gallery::stream_zip( $zip_path, 'tweller-to-post-' . wp_date( 'Y-m-d' ) . '.zip' );
+        TwellerFlow2_Zip_Stream::send( $entries, 'tweller-to-post-' . wp_date( 'Y-m-d' ) . '.zip' );
     }
 
     // ── Page ─────────────────────────────────────────

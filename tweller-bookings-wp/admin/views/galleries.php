@@ -246,7 +246,7 @@
                     <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(100px,1fr)); gap:8px; margin-bottom:16px;">
                         <?php foreach ( array_slice( $gallery_info['photos'], 0, 20 ) as $photo ) : ?>
                             <div style="position:relative; border-radius:8px; overflow:hidden; aspect-ratio:1; background:#F3F4F6;">
-                                <img src="<?php echo esc_url( $gallery_url . '/thumbs/' . $photo->filename ); ?>" alt="<?php echo esc_attr( $photo->filename ); ?>" style="width:100%; height:100%; object-fit:cover;">
+                                <img src="<?php echo esc_url( TwellerFlow2_Gallery::photo_urls( $session->tracking_code, $photo )['thumb_url'] ); ?>" alt="<?php echo esc_attr( $photo->filename ); ?>" style="width:100%; height:100%; object-fit:cover;">
                             </div>
                         <?php endforeach; ?>
                         <?php if ( $gallery_info['photo_count'] > 20 ) : ?>

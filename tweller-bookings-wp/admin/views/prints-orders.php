@@ -256,8 +256,8 @@
                                         <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(44px,1fr)); gap:5px; margin-top:8px;">
                                             <?php foreach ( $shown as $it ) : ?>
                                                 <?php if ( ! empty( $it['thumb_url'] ) ) : ?>
-                                                    <a href="<?php echo esc_url( ! empty( $it['photo_url'] ) ? $it['photo_url'] : $it['thumb_url'] ); ?>" target="_blank" title="<?php echo esc_attr( (string) ( $it['filename'] ?? '' ) ); ?>">
-                                                        <img src="<?php echo esc_url( $it['thumb_url'] ); ?>" alt="" loading="lazy" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:5px; display:block;">
+                                                    <a href="<?php echo esc_url( TwellerFlow2_Storage::fresh_url( ! empty( $it['photo_url'] ) ? $it['photo_url'] : $it['thumb_url'] ) ); ?>" target="_blank" title="<?php echo esc_attr( (string) ( $it['filename'] ?? '' ) ); ?>">
+                                                        <img src="<?php echo esc_url( TwellerFlow2_Storage::fresh_url( $it['thumb_url'] ) ); ?>" alt="" loading="lazy" style="width:100%; aspect-ratio:1; object-fit:cover; border-radius:5px; display:block;">
                                                     </a>
                                                 <?php endif; ?>
                                             <?php endforeach; ?>

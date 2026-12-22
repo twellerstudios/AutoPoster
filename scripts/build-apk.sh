@@ -11,7 +11,7 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
 JDK=/usr/lib/jvm/java-17-openjdk-amd64
 
 if [ ! -x "$JDK/bin/java" ]; then
-  echo "[build-apk] installing JDK 17"; (sudo -n true 2>/dev/null && SUDO=sudo || SUDO=)
+  echo "[build-apk] installing JDK 17"; SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
   $SUDO apt-get update -qq && $SUDO apt-get install -y -qq openjdk-17-jdk-headless unzip
 fi
 export JAVA_HOME="$JDK" PATH="$JDK/bin:$PATH"

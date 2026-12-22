@@ -222,7 +222,9 @@ $secret_saved = $settings['secret'] !== '';
                     setTimeout(function () { step(false); }, run.busy ? 4000 : 200);
                 } else {
                     running = false; btn.disabled = false;
-                    msg.textContent = c.local > 0 ? 'Stopped with ' + c.local + ' left — see the problem above, or try again.' : 'Done — every photo is in the bucket.';
+                    msg.textContent = c.local === 0 ? 'Done — every photo is in the bucket.'
+                        : (c.local <= (c.recent || 0) ? 'Done — the ' + c.local + ' photo(s) uploaded in the last few minutes finish moving by themselves.'
+                        : 'Stopped with ' + c.local + ' left — see the problem above, or try again.');
                 }
             })
             .catch(function (e) { running = false; btn.disabled = false; msg.textContent = 'Could not continue: ' + e.message; msg.style.color = '#B91C1C'; });

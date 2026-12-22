@@ -34,6 +34,7 @@ class TwellerFlow2_Storage {
     const LINK_WINDOW = 21600;   // signed links change every 6 hours…
     const LINK_LIFE   = 43200;   // …and each lasts 12, so a fresh one is good for at least 6
     const MAX_FAILS   = 3;
+    const FRESH       = 600;   // seconds a new upload is left to finish its own move
 
     private static $signing_keys = array();
 
@@ -502,7 +503,12 @@ class TwellerFlow2_Storage {
         $thumb = $dir . '/thumbs/' . $photo->filename;
 
         if ( ! is_file( $orig ) ) {
-            $wpdb->update( $table, array( 'storage' => 'missing' ), array( 'id' => $photo->id ) );
+            // Gone from the server: either the upload (or another run) moved it
+            // a moment ago, or it was deleted. Only a photo still marked as on
+            // the server is recorded as missing.
+            $now = $wpdb->get_var( $wpdb->prepare( "SELECT storage FROM $table WHERE id = %d", $photo->id ) );
+            if ( $now !== 'local' && $now !== '' ) return array( 'ok' => false, 'freed' => 0, 'error' => 'skipped' );
+            $wpdb->query( $wpdb->prepare( "UPDATE $table SET storage = 'missing' WHERE id = %d AND storage = 'local'", $photo->id ) );
             return array( 'ok' => false, 'freed' => 0, 'error' => 'missing' );
         }
 
@@ -533,6 +539,11 @@ class TwellerFlow2_Storage {
             'file_size'  => $size,
             'crc32'      => $crc,
         ), array( 'id' => $photo->id ) );
+        if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT id FROM $table WHERE id = %d", $photo->id ) ) ) {
+            // Deleted from the gallery while it was being sent.
+            self::delete_many( array( $key, self::thumb_key( $key ) ) );
+            return array( 'ok' => false, 'freed' => 0, 'error' => 'skipped' );
+        }
 
         $freed = $size + ( is_file( $thumb ) ? (int) filesize( $thumb ) : 0 );
         @unlink( $orig );
@@ -546,19 +557,32 @@ class TwellerFlow2_Storage {
         $table = $wpdb->prefix . 'tweller_gallery_photos';
         $fails = array_keys( array_filter( (array) get_option( self::OPT_FAILS, array() ), function ( $n ) { return $n >= self::MAX_FAILS; } ) );
         $skip  = $fails ? ' AND id NOT IN (' . implode( ',', array_map( 'intval', $fails ) ) . ')' : '';
-        return (array) $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE storage = 'local'$skip ORDER BY id ASC LIMIT %d", $limit ) );
+        return (array) $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM $table WHERE storage = 'local'$skip AND ( uploaded_at IS NULL OR uploaded_at < %s ) ORDER BY id ASC LIMIT %d",
+            self::fresh_cutoff(), $limit
+        ) );
+    }
+
+    /**
+     * Photos uploaded after this moment are still being sent to the bucket by
+     * their own upload, so the background mover leaves them alone. If that
+     * upload couldn't reach the bucket, the mover picks the photo up after.
+     */
+    private static function fresh_cutoff() {
+        return wp_date( 'Y-m-d H:i:s', time() - self::FRESH );
     }
 
     public static function counts() {
         global $wpdb;
         $table = $wpdb->prefix . 'tweller_gallery_photos';
         $rows  = (array) $wpdb->get_results( "SELECT storage, COUNT(*) AS n, SUM(file_size) AS bytes FROM $table GROUP BY storage" );
-        $out   = array( 'local' => 0, 's3' => 0, 'missing' => 0, 's3_bytes' => 0, 'stuck' => 0 );
+        $out   = array( 'local' => 0, 's3' => 0, 'missing' => 0, 's3_bytes' => 0, 'stuck' => 0, 'recent' => 0 );
         foreach ( $rows as $r ) {
             $k = $r->storage ?: 'local';
             $out[ $k ] = (int) $r->n;
             if ( $k === 's3' ) $out['s3_bytes'] = (float) $r->bytes;
         }
+        $out['recent'] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE storage = 'local' AND uploaded_at >= %s", self::fresh_cutoff() ) );
         $out['stuck'] = count( array_filter( (array) get_option( self::OPT_FAILS, array() ), function ( $n ) { return $n >= self::MAX_FAILS; } ) );
         return $out;
     }
@@ -587,7 +611,7 @@ class TwellerFlow2_Storage {
                     $sum['moved']++;
                     $sum['freed'] += $r['freed'];
                     unset( $fails[ $p->id ] );
-                } elseif ( $r['error'] !== 'missing' ) {
+                } elseif ( $r['error'] !== 'missing' && $r['error'] !== 'skipped' ) {
                     $fails[ $p->id ] = (int) ( $fails[ $p->id ] ?? 0 ) + 1;
                     $sum['errors'][] = $r['error'];
                     $errors_this_round++;

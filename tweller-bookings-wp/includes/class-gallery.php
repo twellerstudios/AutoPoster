@@ -263,7 +263,9 @@ class TwellerFlow2_Gallery {
 
         // Avoid overwrites
         $i = 1;
-        while ( file_exists( $dest ) ) {
+        // (Checks the gallery's records too: photos moved to the storage
+        // bucket are no longer on disk, but their names are still taken.)
+        while ( file_exists( $dest ) || self::get_photo_by_filename( $session->id, $filename ) ) {
             $info = pathinfo( $filename );
             $dest = $gallery_dir . '/' . $info['filename'] . '-' . $i . '.' . $info['extension'];
             $filename = $info['filename'] . '-' . $i . '.' . $info['extension'];

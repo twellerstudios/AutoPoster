@@ -34,6 +34,9 @@ class TwellerFlow2_Backdrop_Edits {
 
     /** The backdrop choices for a session type, keyed (digital = can be edited in). */
     public static function catalogue( $session_type ) {
+        static $cache = array(); // session lists ask for this once per row
+        $session_type = (string) $session_type;
+        if ( isset( $cache[ $session_type ] ) ) return $cache[ $session_type ];
         if ( ! class_exists( 'TwellerFlow2_Booking_Shortcode' ) ) return array();
         $cfg = TwellerFlow2_Booking_Shortcode::backdrops()[ $session_type ] ?? null;
         $out = array();
@@ -46,6 +49,7 @@ class TwellerFlow2_Backdrop_Edits {
                 'digital' => ( $c['kind'] ?? '' ) === 'scene',
             );
         }
+        $cache[ $session_type ] = $out;
         return $out;
     }
 
@@ -99,6 +103,38 @@ class TwellerFlow2_Backdrop_Edits {
         );
         self::save_plan( $session->id, $plan );
         return $plan;
+    }
+
+    /**
+     * What the client chose, for the app: the main backdrop, every extra, and
+     * any custom idea. Null when the booking has no backdrop choice.
+     */
+    public static function summary( $session ) {
+        $plan = self::catalogue( $session->session_type ?? '' ) || self::get_plan( $session->id ) ? self::plan_for( $session ) : null;
+        if ( ! $plan ) {
+            // Not a listed backdrop, but the booking notes may still name one.
+            if ( ! preg_match( '/^Backdrop: (.+)$/m', (string) ( $session->notes ?? '' ), $m ) ) return null;
+            return array( 'primary' => array( 'key' => '', 'name' => trim( $m[1] ), 'thumb' => '', 'full' => '' ), 'extras' => array(), 'custom' => '', 'free_pending' => false );
+        }
+        $cat  = self::catalogue( $plan['session_type'] );
+        $item = function ( $k, $free = false ) use ( $cat ) {
+            return array(
+                'key'   => $k,
+                'name'  => $cat[ $k ]['name'] ?? ucwords( str_replace( '-', ' ', $k ) ),
+                'thumb' => $cat[ $k ]['thumb'] ?? '',
+                'full'  => $cat[ $k ]['full'] ?? '',
+                'free'  => $free,
+            );
+        };
+        $extras = array();
+        if ( $plan['free'] !== '' ) $extras[] = $item( $plan['free'], true );
+        foreach ( (array) $plan['paid'] as $k ) $extras[] = $item( $k );
+        return array(
+            'primary'      => $item( $plan['primary'] ),
+            'extras'       => $extras,
+            'custom'       => (string) $plan['custom'],
+            'free_pending' => self::free_available( $plan ),
+        );
     }
 
     /** Digital backdrops this session has (main + paid extras + the free one). */

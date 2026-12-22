@@ -382,6 +382,12 @@ class TwellerFlow2_Session {
             if ( array_key_exists( $field, $data ) ) { $before = self::get( $id ); break; }
         }
 
+        // An emptied date or time field means "none". MySQL would store '' as
+        // 0000-00-00 / 00:00:00, which then reads as a real date or midnight.
+        foreach ( array( 'session_date', 'session_time' ) as $f ) {
+            if ( array_key_exists( $f, $data ) && $data[ $f ] === '' ) $data[ $f ] = null;
+        }
+
         $data['updated_at'] = current_time( 'mysql' );
         $data   = self::only_existing_columns( $data );
         $result = $wpdb->update( $table, $data, array( 'id' => $id ) );

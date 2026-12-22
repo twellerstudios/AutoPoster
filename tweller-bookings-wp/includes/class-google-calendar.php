@@ -184,6 +184,11 @@ class TwellerFlow2_Google_Calendar {
             return self::delete_event( $session_id );
         }
 
+        // Waiting for a new date: the old event must not keep holding the slot.
+        if ( empty( $session->session_date ) && get_option( self::EVENT_OPT_PREFIX . $session_id, '' ) !== '' ) {
+            return self::delete_event( $session_id );
+        }
+
         if ( empty( $session->session_date ) ) {
             $msg = 'Session has no date yet — calendar event skipped.';
             TwellerFlow2_Google_Contacts::set_sync_status( $session_id, 'calendar', true, $msg );

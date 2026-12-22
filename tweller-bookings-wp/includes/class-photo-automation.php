@@ -86,6 +86,21 @@ class TwellerFlow2_Photo_Automation {
             'permission_callback' => array( __CLASS__, 'verify_api_key' ),
         ));
 
+        // Mobile app: reschedule with the new date still to be decided — or put
+        // the original date back with undo=1.
+        register_rest_route( 'tweller-flow-2/v1', '/automation/session/(?P<code>[a-zA-Z0-9\-]+)/reschedule-later', array(
+            'methods'  => 'POST',
+            'callback' => array( __CLASS__, 'rest_reschedule_later' ),
+            'permission_callback' => array( __CLASS__, 'verify_api_key' ),
+        ));
+
+        // Mobile app: every gallery that is ready or sent, with photos for its cover
+        register_rest_route( 'tweller-flow-2/v1', '/automation/albums', array(
+            'methods'  => 'GET',
+            'callback' => array( __CLASS__, 'rest_albums' ),
+            'permission_callback' => array( __CLASS__, 'verify_api_key' ),
+        ));
+
         // Mobile app: manage the delivery gallery (list / delete photos / cover)
         register_rest_route( 'tweller-flow-2/v1', '/automation/gallery/(?P<code>[a-zA-Z0-9\-]+)', array(
             'methods'  => 'GET',
@@ -273,11 +288,23 @@ class TwellerFlow2_Photo_Automation {
 
         $today = current_time( 'Y-m-d' );
         $upcoming = $wpdb->get_results( $wpdb->prepare(
-            "SELECT id, tracking_code, client_name, package_type, session_date, session_time, location, current_stage
-             FROM $table WHERE session_date >= %s AND current_stage NOT IN ('delivered','cancelled')
+            "SELECT * FROM $table WHERE session_date >= %s AND current_stage NOT IN ('delivered','cancelled')
              ORDER BY session_date ASC, session_time ASC LIMIT 5",
             $today
         ));
+        $upcoming = array_map( function ( $s ) {
+            return array(
+                'id'            => $s->id,
+                'tracking_code' => $s->tracking_code,
+                'client_name'   => $s->client_name,
+                'package_type'  => $s->package_type,
+                'session_date'  => $s->session_date,
+                'session_time'  => $s->session_time,
+                'location'      => $s->location,
+                'current_stage' => $s->current_stage,
+                'shoot'         => self::shoot_info( $s ),
+            );
+        }, $upcoming ?: array() );
 
         // Sessions needing the photographer's attention
         $attention = array();
@@ -314,7 +341,8 @@ class TwellerFlow2_Photo_Automation {
             'stage_counts'  => $stage_counts,
             'active_count'  => TwellerFlow2_Session::count_active(),
             'total_count'   => array_sum( $stage_counts ),
-            'upcoming'      => $upcoming ?: array(),
+            'upcoming'      => $upcoming,
+            'reschedules'   => TwellerFlow2_Reschedules::pending_list(),
             'attention'     => $attention,
             'booking_url'   => self::get_booking_page_url(),
             // Per-session links for the app's "Share booking link" picker.
@@ -324,6 +352,86 @@ class TwellerFlow2_Photo_Automation {
             'social_ready'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::ready_list() : array(),
             'packages'      => self::get_packages_list(),
         ));
+    }
+
+    /** What was booked, in words: session type, package and backdrop. */
+    public static function shoot_info( $session ) {
+        static $packages = null;
+        if ( $packages === null ) $packages = (array) get_option( 'tweller_flow_2_packages', array() );
+        $key = (string) $session->package_type;
+        $pkg = $packages[ $key ] ?? array();
+        return array(
+            'type'     => TwellerFlow2_Session::session_type_label( $session ),
+            'package'  => $pkg['name'] ?? ucwords( str_replace( '_', ' ', $key ) ),
+            'minutes'  => (int) ( $pkg['duration'] ?? 0 ),
+            'images'   => (int) ( $pkg['images'] ?? 0 ),
+            'backdrop' => class_exists( 'TwellerFlow2_Backdrop_Edits' ) ? TwellerFlow2_Backdrop_Edits::summary( $session ) : null,
+        );
+    }
+
+    /** Reschedule without a new date yet (or undo=1 to keep the original date). */
+    public static function rest_reschedule_later( $request ) {
+        $session = TwellerFlow2_Session::get_by_code( sanitize_text_field( $request['code'] ) );
+        if ( ! $session ) {
+            return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
+        }
+        $undo   = ! empty( $request->get_param( 'undo' ) );
+        $reason = sanitize_textarea_field( $request->get_param( 'reason' ) ?? '' );
+        $result = $undo ? TwellerFlow2_Reschedules::restore( $session ) : TwellerFlow2_Reschedules::hold( $session, $reason );
+        if ( is_wp_error( $result ) ) return $result;
+
+        $when = self::when_label( $result['from_date'], $result['from_time'] );
+        TwellerFlow2_Session::record_stage_history(
+            $session->id, $session->current_stage, $session->current_stage_index,
+            $undo ? '[Mobile] Kept the original date: ' . $when
+                  : '[Mobile] To be rescheduled, was ' . $when . ( $reason !== '' ? ' — ' . $reason : '' )
+        );
+        return rest_ensure_response( array(
+            'ok'       => true,
+            'pending'  => TwellerFlow2_Reschedules::pending( $session->id ),
+            'calendar' => self::calendar_status( $session->id ),
+        ) );
+    }
+
+    /**
+     * Galleries that are ready or sent, newest shoot first. When the studio
+     * picked a cover, that is the only candidate; otherwise the first few
+     * photos go along and the app shows the one with the clearest faces.
+     */
+    public static function rest_albums( $request ) {
+        global $wpdb;
+        if ( ! class_exists( 'TwellerFlow2_Gallery' ) ) return rest_ensure_response( array( 'ok' => true, 'albums' => array() ) );
+        $table  = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
+        $photos = $wpdb->prefix . 'tweller_gallery_photos';
+        $counts = array();
+        foreach ( (array) $wpdb->get_results( "SELECT session_id, COUNT(*) AS n FROM $photos GROUP BY session_id" ) as $r ) {
+            $counts[ (int) $r->session_id ] = (int) $r->n;
+        }
+        $rows = $wpdb->get_results( "SELECT * FROM $table WHERE current_stage IN ('uploaded','delivered') ORDER BY session_date DESC, id DESC LIMIT 300" );
+        $out  = array();
+        foreach ( (array) $rows as $s ) {
+            $n = $counts[ (int) $s->id ] ?? 0;
+            if ( ! $n ) continue;
+            $cover_id = (int) get_option( 'tweller_gallery_cover_' . $s->id, 0 );
+            $picked   = $cover_id ? $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE id = %d AND session_id = %d", $cover_id, $s->id ) ) : array();
+            if ( ! $picked ) {
+                $picked = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE session_id = %d ORDER BY sort_order ASC LIMIT 6", $s->id ) );
+            }
+            $pos = array_map( 'floatval', explode( ',', (string) get_option( 'tweller_gallery_cover_pos_' . $s->id, '' ) ) );
+            $out[] = array(
+                'tracking_code' => $s->tracking_code,
+                'client_name'   => $s->client_name,
+                'session_date'  => $s->session_date,
+                'current_stage' => $s->current_stage,
+                'photo_count'   => $n,
+                'shoot'         => self::shoot_info( $s ),
+                'focus'         => count( $pos ) === 2 ? array( 'x' => $pos[0], 'y' => $pos[1] ) : null,
+                'photos'        => array_map( function ( $p ) use ( $s ) {
+                    return array( 'id' => (int) $p->id, 'thumb' => TwellerFlow2_Gallery::photo_urls( $s->tracking_code, $p )['thumb_url'] );
+                }, $picked ),
+            );
+        }
+        return rest_ensure_response( array( 'ok' => true, 'albums' => $out ) );
     }
 
     /** Packages as a flat list for the app's New Booking form. */
@@ -394,7 +502,18 @@ class TwellerFlow2_Photo_Automation {
                 'photo_count'   => $info['photo_count'],
                 'total_size_mb' => $info['total_size_mb'],
                 'has_password'  => $info['has_password'],
+                'preview'       => array(),
             );
+            // A few photos for the client screen, the cover first.
+            if ( $info['photo_count'] ) {
+                $cover = TwellerFlow2_Gallery::get_cover( $session );
+                if ( $cover ) $gallery['preview'][] = array( 'id' => $cover['photo_id'], 'thumb' => $cover['thumb_url'] );
+                foreach ( array_slice( TwellerFlow2_Gallery::get_photos( $session->id ), 0, 6 ) as $p ) {
+                    if ( count( $gallery['preview'] ) >= 5 ) break;
+                    if ( $cover && (int) $p->id === $cover['photo_id'] ) continue;
+                    $gallery['preview'][] = array( 'id' => (int) $p->id, 'thumb' => TwellerFlow2_Gallery::photo_urls( $code, $p )['thumb_url'] );
+                }
+            }
         }
 
         $receipt     = get_option( 'tf_receipt_' . $session->id, null );
@@ -443,6 +562,11 @@ class TwellerFlow2_Photo_Automation {
             'payment'    => $payment,
             'links'      => $links,
             'session_type_label' => TwellerFlow2_Session::session_type_label( $session ),
+            'shoot'      => self::shoot_info( $session ),
+            'reschedule' => array(
+                'pending' => TwellerFlow2_Reschedules::pending( $session->id ),
+                'history' => TwellerFlow2_Reschedules::history( $session->id ),
+            ),
             'social'     => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::info( $session ) : null,
         ));
     }
@@ -639,6 +763,9 @@ class TwellerFlow2_Photo_Automation {
         $has_event = (bool) get_option( TwellerFlow2_Google_Calendar::EVENT_OPT_PREFIX . $session_id, '' );
         $s = TwellerFlow2_Session::get( $session_id );
         if ( $s && (string) $s->current_stage === 'cancelled' ) {
+            return array( 'synced' => ! $has_event, 'message' => $has_event ? 'Calendar event could not be removed.' : 'Removed from Google Calendar.' );
+        }
+        if ( $s && empty( $s->session_date ) ) {
             return array( 'synced' => ! $has_event, 'message' => $has_event ? 'Calendar event could not be removed.' : 'Removed from Google Calendar.' );
         }
         return array( 'synced' => $has_event, 'message' => $has_event ? 'Google Calendar updated.' : 'Google Calendar sync failed — it will retry in 5 minutes.' );
@@ -872,6 +999,7 @@ class TwellerFlow2_Photo_Automation {
                  current_stage, current_stage_index, folder_name, photo_count,
                  payment_status, deposit_amount, total_amount, estimated_delivery,
                  notes, created_at, updated_at";
+        if ( TwellerFlow2_Session::has_column( 'session_type' ) ) $cols .= ', session_type';
 
         if ( $range === 'all' || $search || $stage ) {
             // Mobile client manager: every session, filterable.
@@ -886,7 +1014,7 @@ class TwellerFlow2_Photo_Automation {
                 $where  .= ' AND (client_name LIKE %s OR client_email LIKE %s OR tracking_code LIKE %s)';
                 array_push( $values, $like, $like, $like );
             }
-            $sql = "SELECT $cols FROM $table WHERE $where ORDER BY session_date DESC, id DESC LIMIT 300";
+            $sql = "SELECT $cols FROM $table WHERE $where ORDER BY (session_date IS NULL) DESC, session_date DESC, id DESC LIMIT 300";
             $sessions = $wpdb->get_results( $values ? $wpdb->prepare( $sql, $values ) : $sql );
         } elseif ( $range === 'recent' ) {
             // Lightroom session picker: the latest sessions, newest first.
@@ -906,6 +1034,12 @@ class TwellerFlow2_Photo_Automation {
                 "SELECT $cols FROM $table WHERE current_stage NOT IN ('delivered','cancelled')
                  ORDER BY session_date DESC LIMIT 50"
             );
+        }
+
+        // What was booked, and whether it is waiting for a new date
+        foreach ( (array) $sessions as $row ) {
+            $row->shoot        = self::shoot_info( $row );
+            $row->needs_date   = (bool) TwellerFlow2_Reschedules::pending( $row->id );
         }
 
         // Add culling_enabled flag to each session

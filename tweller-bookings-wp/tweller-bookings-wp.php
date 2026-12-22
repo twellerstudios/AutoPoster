@@ -3,7 +3,7 @@
  * Plugin Name: Tweller Bookings WP
  * Plugin URI: https://twellerstudios.com
  * Description: Photography session workflow — booking, pipeline tracking, studio tether API (Tweller Studio), client photo selection with extra-photo sales, gallery delivery, and WiPay payment integration.
- * Version: 3.82.0
+ * Version: 3.83.0
  * Author: Tweller Studios
  * Author URI: https://twellerstudios.com
  * License: GPL v2 or later
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'TWELLER_FLOW_2_VERSION', '3.82.0' );
+define( 'TWELLER_FLOW_2_VERSION', '3.83.0' );
 define( 'TWELLER_FLOW_2_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TWELLER_FLOW_2_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TWELLER_FLOW_2_TABLE_SESSIONS', 'tweller_sessions' );
@@ -30,6 +30,7 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-image-consent.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-tracker-shortcode.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-webhook-handler.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-photo-automation.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-reschedules.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gallery.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-gallery-favorites.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-client-activity.php';
@@ -278,6 +279,7 @@ function tweller_flow_2_init() {
     TwellerFlow2_Giveaway::init();
     TwellerFlow2_Giveaway_Meta::init();
     TwellerFlow2_Backdrop_Edits::init();
+    TwellerFlow2_Reschedules::init();
     TwellerFlow2_Clients::init();
     TwellerFlow2_Social_Dashboard::init();
     TwellerFlow2_Storage_Guard::init();

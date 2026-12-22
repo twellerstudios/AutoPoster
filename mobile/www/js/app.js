@@ -194,6 +194,12 @@
         return navigator.onLine ? 'unknown' : 'none';
     }
 
+    function refreshHomeBadge(n) {
+        var badge = document.getElementById('home-badge');
+        badge.style.display = n ? '' : 'none';
+        badge.textContent = n;
+    }
+
     async function refreshBadge() {
         var items = await qAll();
         var pending = items.filter(function (i) { return i.status !== 'done'; }).length;
@@ -248,6 +254,7 @@
     }
 
     window.addEventListener('popstate', function () {
+        if (openOverlay) { openOverlay(); return; }
         if (navStack.length) {
             navStack.pop();
             var s = currentScreen();
@@ -346,6 +353,29 @@
         qa.querySelector('#qa-share').addEventListener('click', shareBookingLink);
         wrap.appendChild(qa);
 
+        // Waiting for a new date — stays here until one is set
+        var waiting = data.reschedules || [];
+        refreshHomeBadge(waiting.length);
+        if (waiting.length) {
+            var rs = el('<div class="card card--warn"><div class="card__title"><span>Needs a new date</span><span class="pill pill--red">' + waiting.length + '</span></div></div>');
+            waiting.forEach(function (r) {
+                var row = el(
+                    '<div class="row">' +
+                        '<span class="avatar avatar--sm">' + esc(initials(r.client_name)) + '</span>' +
+                        '<span class="row__body"><div class="row__name">' + esc(r.client_name) + '</div>' +
+                        '<div class="row__shoot">' + esc(shootName(r)) + '</div>' +
+                        '<div class="row__meta row__meta--wrap">Was ' + esc(whenText(r.from_date, r.from_time)) + '</div>' +
+                        '<div class="row__meta row__meta--wrap">Rescheduled ' + esc(fmtStamp(r.requested_at)) + '</div>' +
+                        (r.reason ? '<div class="row__meta row__meta--wrap">“' + esc(r.reason) + '”</div>' : '') + '</span>' +
+                        '<button class="btn btn--dark btn--sm">Set date</button>' +
+                    '</div>'
+                );
+                row.addEventListener('click', function () { openSession(r.tracking_code, 'booking'); });
+                rs.appendChild(row);
+            });
+            wrap.appendChild(rs);
+        }
+
         // Up next — first, so today's shoots are the first thing on screen
         var up = el('<div class="card"><div class="card__title">Up next</div></div>');
         if ((data.upcoming || []).length) {
@@ -355,7 +385,8 @@
                     '<div class="row">' +
                         '<span class="avatar avatar--sm">' + esc(initials(s.client_name)) + '</span>' +
                         '<span class="row__body"><div class="row__name">' + esc(s.client_name) + '</div>' +
-                        '<div class="row__meta">' + esc(when) + (s.location ? ' · ' + esc(s.location) : '') + '</div></span>' +
+                        '<div class="row__meta">' + esc(when) + (s.location ? ' · ' + esc(s.location) : '') + '</div>' +
+                        '<div class="row__shoot">' + esc(shootName(s)) + '</div>' + backdropLine(s) + '</span>' +
                         '<span class="row__end">' + stagePill(s.current_stage) + '</span>' +
                     '</div>'
                 );
@@ -407,6 +438,25 @@
             });
             wrap.appendChild(att);
         }
+
+        // Sent albums — the latest work, as pictures
+        var sent = el('<div class="card card--bleed" style="display:none;"><div class="card__title"><span>Albums</span><button class="link">See all</button></div><div class="album-strip"></div></div>');
+        sent.querySelector('.link').addEventListener('click', function () {
+            state.clientFilter = { search: '', stage: '_albums' };
+            renderRoot('clients');
+        });
+        loadAlbums(function (albums) {
+            if (!albums.length) return;
+            sent.style.display = '';
+            var strip = sent.querySelector('.album-strip');
+            strip.innerHTML = '';
+            albums.slice(0, 10).forEach(function (a) {
+                var t = albumTile(a);
+                t.addEventListener('click', function () { openSession(a.tracking_code); });
+                strip.appendChild(t);
+            });
+        });
+        wrap.appendChild(sent);
 
         // Ready to post — recent galleries the client lets us share
         if ((data.social_ready || []).length) {
@@ -493,6 +543,8 @@
     var STAGE_FILTERS = [
         { key: '',          label: 'All' },
         { key: '_active',   label: 'Active' },
+        { key: '_albums',   label: 'Albums' },
+        { key: '_resched',  label: 'Needs new date' },
         { key: 'booked',    label: 'Reserved' },
         { key: 'confirmed', label: 'Confirmed' },
         { key: 'culling',   label: 'Choosing' },
@@ -568,12 +620,22 @@
 
         var listCard = el('<div class="card" id="client-list"></div>');
         wrap.appendChild(listCard);
+        var albumGrid = el('<div class="album-grid"></div>');
+        wrap.appendChild(albumGrid);
+
+        // Finished shoots are shown as pictures rather than rows.
+        function isAlbums() { return ['_albums', 'uploaded', 'delivered'].indexOf(f.stage) !== -1; }
+        loadAlbums(function () { if (albumGrid._ready && isAlbums()) paintList(); });
 
         function paintList() {
             var q = (f.search || '').toLowerCase();
             var rows = state.clients.filter(function (s) {
                 if (f.stage === '_editing') {
                     if (EDITING_KEYS.indexOf(s.current_stage) === -1) return false;
+                } else if (f.stage === '_albums') {
+                    if (s.current_stage !== 'uploaded' && s.current_stage !== 'delivered') return false;
+                } else if (f.stage === '_resched') {
+                    if (!s.needs_date || s.current_stage === 'cancelled') return false;
                 } else if (f.stage === '_active') {
                     if (s.current_stage === 'delivered' || s.current_stage === 'cancelled') return false;
                 } else if (f.stage && s.current_stage !== f.stage) return false;
@@ -584,8 +646,21 @@
             });
 
             listCard.innerHTML = '';
+            albumGrid.innerHTML = '';
+            albumGrid._ready = true;
+            listCard.style.display = rows.length && isAlbums() ? 'none' : '';
             if (!rows.length) {
-                listCard.appendChild(el('<p class="empty">No sessions match.</p>'));
+                listCard.appendChild(el('<p class="empty">' + (f.stage === '_resched' ? 'Nobody is waiting for a new date.' : 'No sessions match.') + '</p>'));
+                return;
+            }
+            if (isAlbums()) {
+                var covers = {};
+                (state.albums || []).forEach(function (a) { covers[a.tracking_code] = a; });
+                rows.forEach(function (s) {
+                    var t = albumTile(covers[s.tracking_code] || s);
+                    t.addEventListener('click', function () { openSession(s.tracking_code); });
+                    albumGrid.appendChild(t);
+                });
                 return;
             }
             rows.forEach(function (s) {
@@ -593,9 +668,9 @@
                     '<div class="row">' +
                         '<span class="avatar">' + esc(initials(s.client_name)) + '</span>' +
                         '<span class="row__body"><div class="row__name">' + esc(s.client_name) + '</div>' +
-                        '<div class="row__meta">' + esc(fmtDateShort(s.session_date)) +
-                        (s.package_type ? ' · ' + esc(s.package_type) : '') + '</div></span>' +
-                        '<span class="row__end">' + stagePill(s.current_stage) + '</span>' +
+                        '<div class="row__meta">' + esc(fmtDateShort(s.session_date) + (s.session_time ? ' · ' + fmtClock(s.session_time) : '')) + '</div>' +
+                        '<div class="row__shoot">' + esc(shootName(s)) + '</div>' + backdropLine(s) + '</span>' +
+                        '<span class="row__end">' + (s.needs_date && s.current_stage !== 'cancelled' ? '<span class="pill pill--red">Needs new date</span>' : stagePill(s.current_stage)) + '</span>' +
                         '<span class="row__chev">' + ICONS.chev + '</span>' +
                     '</div>'
                 );
@@ -607,6 +682,374 @@
 
         view.innerHTML = '';
         view.appendChild(screen);
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  WHAT WAS BOOKED — session type, package, backdrop
+    // ═════════════════════════════════════════════════════════════
+
+    /** "Christmas Photos · Mini Session". Older plugins only send the package key. */
+    function shootName(s) {
+        var sh = s.shoot;
+        if (!sh) return s.package_type || 'Session';
+        return [sh.type, sh.package].filter(Boolean).join(' · ') || 'Session';
+    }
+
+    /** The chosen backdrop as a small picture + name, for list rows. */
+    function backdropLine(s) {
+        var b = s.shoot && s.shoot.backdrop;
+        if (!b) return '';
+        return '<div class="bdline">' +
+            (b.primary.thumb ? '<img src="' + esc(b.primary.thumb) + '" alt="" loading="lazy">' : '') +
+            '<span>' + esc(b.primary.name) + (b.extras.length ? ' <b>+' + b.extras.length + '</b>' : '') + '</span></div>';
+    }
+
+    function buildShootCard(d) {
+        var s = d.session, sh = d.shoot;
+        var card = el('<div class="card shoot" id="sec-shoot"></div>');
+        var b = sh.backdrop;
+        if (b) {
+            var main = el(
+                '<div class="shoot__bd' + (b.primary.full ? '' : ' shoot__bd--plain') + '">' +
+                    (b.primary.full ? '<img src="' + esc(b.primary.full) + '" alt="">' : '') +
+                    '<div class="shoot__cap"><span>Backdrop</span><strong>' + esc(b.primary.name) + '</strong></div>' +
+                '</div>'
+            );
+            if (b.primary.full) main.addEventListener('click', function () {
+                openViewer([b.primary].concat(b.extras).filter(function (x) { return x.full; }).map(function (x) {
+                    return { url: x.full, thumb_url: x.thumb, label: x.name };
+                }), 0);
+            });
+            card.appendChild(main);
+        }
+        var facts = [];
+        if (sh.minutes) facts.push(sh.minutes % 60 ? sh.minutes + ' min' : (sh.minutes / 60) + (sh.minutes === 60 ? ' hour' : ' hours'));
+        if (sh.images) facts.push(sh.images >= 999 ? 'Unlimited photos' : sh.images + ' photos');
+        if (s.members_count > 1) facts.push(s.members_count + ' people');
+        card.appendChild(el(
+            '<div class="shoot__what"><div class="shoot__type">' + esc(sh.type || sh.package) + '</div>' +
+            '<div class="shoot__pkg">' + esc([sh.type ? sh.package : ''].concat(facts).filter(Boolean).join(' · ')) + '</div></div>'
+        ));
+        if (b && (b.extras.length || b.free_pending || b.custom)) {
+            var more = el('<div class="shoot__more"></div>');
+            b.extras.forEach(function (x) {
+                more.appendChild(el('<div class="shoot__extra">' + (x.thumb ? '<img src="' + esc(x.thumb) + '" alt="">' : '') +
+                    '<span><strong>' + esc(x.name) + '</strong>' + (x.free ? 'Free extra backdrop' : 'Extra backdrop') + '</span></div>'));
+            });
+            if (b.free_pending) more.appendChild(el('<p class="hint">Still has a free extra backdrop to choose.</p>'));
+            if (b.custom) more.appendChild(el('<p class="hint"><strong>Custom backdrop idea:</strong> ' + esc(b.custom) + '</p>'));
+            card.appendChild(more);
+        }
+        return card;
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  WHATSAPP
+    // ═════════════════════════════════════════════════════════════
+
+    var WA_DEFAULTS = {
+        intro: 'Hey {name},',
+        messages: [
+            'Just confirming your {shoot} session on {date}. Does that still work for you?',
+            'Let\'s find a new date for your {shoot} session. Which days work best for you?',
+            'I have you down for the {backdrop} backdrop. Would you like to change or add anything before the shoot?',
+            'Your photos are ready to choose from. Pick your favourites here: {choose_link}',
+            'Your gallery is ready! You can see and download your photos here: {gallery_link}',
+            'Just a reminder that there is a balance of {balance} on your session.',
+            'Thank you for choosing Tweller Studios. It was a pleasure photographing you!'
+        ]
+    };
+    var WA_ICON = '<svg viewBox="0 0 24 24" class="wa-ic"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38a9.9 9.9 0 0 0 4.79 1.22c5.46 0 9.91-4.45 9.91-9.91A9.86 9.86 0 0 0 12.04 2zm5.8 14.02c-.24.68-1.42 1.31-1.96 1.36-.5.05-.97.23-3.27-.68-2.77-1.09-4.52-3.93-4.66-4.11-.13-.18-1.11-1.48-1.11-2.82s.7-2 .95-2.27c.25-.28.54-.34.72-.34h.52c.17 0 .39-.06.61.47.24.56.8 1.95.87 2.09.07.14.11.3.02.48-.09.18-.14.3-.27.46-.14.16-.29.36-.41.48-.14.14-.28.29-.12.56.16.28.72 1.18 1.54 1.91 1.06.94 1.95 1.23 2.23 1.37.27.14.43.12.59-.07.16-.18.68-.79.86-1.07.18-.27.36-.23.61-.14.25.09 1.59.75 1.86.89.27.14.45.2.52.32.07.11.07.66-.17 1.34z"/></svg>';
+
+    function waSettings() {
+        var saved = null;
+        try { saved = JSON.parse(localStorage.getItem('tb_wa') || 'null'); } catch (e) {}
+        return saved && Array.isArray(saved.messages) ? saved : WA_DEFAULTS;
+    }
+
+    /** International digits for wa.me. Local numbers are Trinidad & Tobago (1-868). */
+    function waNumber(phone) {
+        var raw = String(phone || '').trim();
+        var n = raw.replace(/\D/g, '');
+        if (raw.charAt(0) === '+') return n;
+        if (n.indexOf('00') === 0) return n.slice(2);
+        if (n.length === 7) return '1868' + n;
+        if (n.length === 10) return '1' + n;
+        return n.length > 10 ? n : '';
+    }
+
+    /** Fill {placeholders}; null when this client has nothing for one of them. */
+    function waFill(text, d) {
+        var s = d.session, sh = d.shoot || {}, links = d.links || {};
+        var full = String(s.client_name || '').trim();
+        var chosen = d.culling && d.culling.submitted;
+        var vals = {
+            name: full.split(/\s+/)[0],
+            full_name: full,
+            shoot: sh.type || sh.package || '',
+            date: s.session_date ? fmtDate(s.session_date) + (s.session_time ? ' at ' + fmtClock(s.session_time) : '') : '',
+            backdrop: sh.backdrop ? sh.backdrop.primary.name : '',
+            balance: d.payment && d.payment.balance > 0 ? money(d.payment.balance) : '',
+            choose_link: d.culling && d.culling.ready && !chosen ? links.culling : '',
+            gallery_link: d.gallery && d.gallery.photo_count > 0 && /^(uploaded|delivered)$/.test(s.current_stage) ? links.tracker : ''
+        };
+        var missing = false;
+        var out = text.replace(/\{(\w+)\}/g, function (all, k) {
+            if (!(k in vals)) return all;
+            if (!vals[k]) missing = true;
+            return vals[k] || '';
+        });
+        return missing ? null : out;
+    }
+
+    function openWhatsApp(phone, text) {
+        openExternal('https://wa.me/' + waNumber(phone) + (text ? '?text=' + encodeURIComponent(text) : ''));
+    }
+
+    function buildWhatsApp(d) {
+        var s = d.session;
+        if (!waNumber(s.client_phone)) {
+            return el('<p class="hint wa-none">' + (s.client_phone ? 'The phone number ' + esc(s.client_phone) + ' doesn\'t look complete, so WhatsApp can\'t open it.' : 'No phone number on this booking, so there is no WhatsApp button.') + '</p>');
+        }
+        var row = el(
+            '<div class="btn-row wa-row">' +
+                '<button class="btn btn--wa">' + WA_ICON + 'Send message</button>' +
+                '<button class="btn btn--wa btn--wa-soft">' + WA_ICON + 'Open chat</button>' +
+            '</div>'
+        );
+        row.children[0].addEventListener('click', function () { composeWhatsApp(d); });
+        row.children[1].addEventListener('click', function () { openWhatsApp(s.client_phone, ''); });
+        return row;
+    }
+
+    function composeWhatsApp(d) {
+        var s = d.session, cfg = waSettings();
+        var close = overlay(
+            '<div class="sheet sheet--tall"><div class="sheet__grip"></div>' +
+                '<div class="sheet__title">WhatsApp ' + esc(s.client_name) + '</div>' +
+                '<div class="field"><label for="wa-text">Message</label><textarea id="wa-text" class="wa-text"></textarea></div>' +
+                '<button class="btn btn--wa wa-send">' + WA_ICON + 'Send on WhatsApp</button>' +
+                '<div class="wa-sub">Tap to add</div><div class="wa-list"></div>' +
+                '<button class="btn btn--ghost btn--sm wa-edit">Edit my messages</button>' +
+            '</div>', true);
+        var box = close.node, ta = box.querySelector('.wa-text'), list = box.querySelector('.wa-list');
+        ta.value = waFill(cfg.intro, d) || '';
+
+        var items = [];
+        function mark() {
+            items.forEach(function (it) { it.btn.setAttribute('aria-pressed', ta.value.indexOf(it.text) !== -1 ? 'true' : 'false'); });
+        }
+        cfg.messages.forEach(function (m) {
+            var text = waFill(m, d);
+            if (!text) return;   // e.g. a balance reminder for someone who has paid
+            var b = el('<button class="wa-item" aria-pressed="false">' + esc(text) + '</button>');
+            b.addEventListener('click', function () {
+                ta.value = (ta.value.indexOf(text) !== -1
+                    ? ta.value.replace(text, '').replace(/\n{3,}/g, '\n\n').trim()
+                    : (ta.value.trim() ? ta.value.trim() + '\n\n' : '') + text);
+                mark();
+            });
+            items.push({ btn: b, text: text });
+            list.appendChild(b);
+        });
+        ta.addEventListener('input', mark);
+        box.querySelector('.wa-send').addEventListener('click', function () {
+            openWhatsApp(s.client_phone, ta.value.trim());
+            close();
+        });
+        box.querySelector('.wa-edit').addEventListener('click', function () {
+            close(function () { push(renderWhatsAppSettings); });
+        });
+    }
+
+    function renderWhatsAppSettings() {
+        var cfg = waSettings();
+        view.innerHTML = '';
+        var screen = el('<div class="screen"></div>');
+        screen.appendChild(topbar('WhatsApp messages'));
+        var card = el(
+            '<div class="card">' +
+                '<div class="field"><label for="wa-intro">Intro (starts every message)</label><input type="text" id="wa-intro" value="' + esc(cfg.intro) + '"></div>' +
+                '<div class="field" style="margin-bottom:0;"><label>Suggestions</label></div><div class="wa-rows"></div>' +
+                '<button class="btn btn--ghost btn--sm wa-add">＋ Add a message</button>' +
+                '<p class="hint" style="margin-top:14px;">These fill in by themselves: <strong>{name}</strong> first name, <strong>{full_name}</strong>, <strong>{shoot}</strong>, <strong>{date}</strong>, <strong>{backdrop}</strong>, <strong>{balance}</strong>, <strong>{choose_link}</strong> photo selection, <strong>{gallery_link}</strong>. A suggestion is hidden when the client has nothing for it, like {balance} once they have paid.</p>' +
+                '<button class="btn wa-save">Save</button>' +
+                '<button class="btn btn--ghost wa-reset">Restore the original messages</button>' +
+            '</div>'
+        );
+        var rows = card.querySelector('.wa-rows');
+        function addRow(text) {
+            var r = el('<div class="field wa-row-edit"><textarea aria-label="Message">' + esc(text) + '</textarea><button class="btn btn--danger btn--sm">Remove</button></div>');
+            r.querySelector('button').addEventListener('click', function () { r.remove(); });
+            rows.appendChild(r);
+            return r;
+        }
+        cfg.messages.forEach(addRow);
+        card.querySelector('.wa-add').addEventListener('click', function () { addRow('').querySelector('textarea').focus(); });
+        card.querySelector('.wa-save').addEventListener('click', function () {
+            var messages = Array.prototype.map.call(rows.querySelectorAll('textarea'), function (t) { return t.value.trim(); }).filter(Boolean);
+            localStorage.setItem('tb_wa', JSON.stringify({ intro: card.querySelector('#wa-intro').value.trim(), messages: messages }));
+            toast('Messages saved.');
+            back();
+        });
+        card.querySelector('.wa-reset').addEventListener('click', function () {
+            if (!confirm('Replace your messages with the original ones?')) return;
+            localStorage.removeItem('tb_wa');
+            renderWhatsAppSettings();
+        });
+        var wrap = el('<div class="wrap"></div>');
+        wrap.appendChild(card);
+        screen.appendChild(wrap);
+        view.appendChild(screen);
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  ALBUMS — visual covers, the client gallery and photo viewer
+    // ═════════════════════════════════════════════════════════════
+
+    function albumTile(a) {
+        var t = el(
+            '<button class="album">' +
+                '<span class="album__pic"></span>' +
+                '<span class="album__cap"><strong>' + esc(a.client_name) + '</strong>' +
+                '<span>' + esc([a.shoot && (a.shoot.type || a.shoot.package), a.session_date ? fmtDateShort(a.session_date) : ''].filter(Boolean).join(' · ')) + '</span></span>' +
+                (a.photo_count ? '<span class="album__n">' + a.photo_count + '</span>' : '') +
+                (a.current_stage === 'uploaded' ? '<span class="album__flag">Not sent yet</span>' : '') +
+            '</button>'
+        );
+        if ((a.photos || []).length) Faces.fill(t.querySelector('.album__pic'), a.photos, a.focus);
+        else t.querySelector('.album__pic').textContent = initials(a.client_name);
+        return t;
+    }
+
+    /** Covers by shoot code: the cached list now, the fresh one when it lands. */
+    function loadAlbums(paint) {
+        state.albums = state.albums || TwellerApi.cachedAlbums();
+        paint(state.albums);
+        TwellerApi.fetchAlbums().then(function (fresh) {
+            var changed = JSON.stringify(fresh) !== JSON.stringify(state.albums);
+            state.albums = fresh;
+            if (changed) paint(fresh);
+        }).catch(function () {});
+    }
+
+    /** The client's photos at the top of their screen: a mosaic that opens the gallery. */
+    function buildGalleryPeek(d, code) {
+        var g = d.gallery, s = d.session;
+        var pics = g.preview || [];
+        var peek = el('<button class="peek" aria-label="Open the gallery, ' + g.photo_count + ' photos"><span class="peek__big"></span></button>');
+        var album = (state.albums || TwellerApi.cachedAlbums()).filter(function (a) { return a.tracking_code === code; })[0];
+        Faces.fill(peek.querySelector('.peek__big'), pics.slice(0, 1), album && album.focus);
+        if (pics.length > 1) {
+            var strip = el('<span class="peek__strip"></span>');
+            pics.slice(1).forEach(function (p) {
+                var c = el('<span class="peek__sm"></span>');
+                Faces.fill(c, [p]);
+                strip.appendChild(c);
+            });
+            peek.appendChild(strip);
+        }
+        peek.querySelector('.peek__big').appendChild(el('<span class="peek__all">See all ' + g.photo_count + ' photos</span>'));
+        peek.addEventListener('click', function () { push(function () { renderGallery(code, s.client_name); }); });
+        return peek;
+    }
+
+    async function renderGallery(code, clientName) {
+        var myScreen = currentScreen();
+        function shell() {
+            view.innerHTML = '';
+            var sc = el('<div class="screen"></div>');
+            sc.appendChild(topbar(clientName));
+            view.appendChild(sc);
+            return sc;
+        }
+        var cached = state.gallery && state.gallery.code === code ? state.gallery.data : null;
+        if (cached) paint(cached);
+        else shell().appendChild(el('<div class="wrap"><div class="skeleton" style="height:260px;"></div><div class="skeleton" style="height:180px;"></div></div>'));
+        try {
+            var g = await TwellerApi.fetchGallery(code);
+            var same = cached && JSON.stringify(cached.photos) === JSON.stringify(g.photos);
+            state.gallery = { code: code, data: g };
+            if (currentScreen() === myScreen && !same) paint(g);
+        } catch (e) {
+            if (currentScreen() === myScreen && !cached) shell().appendChild(el('<div class="wrap"><div class="card"><p class="empty">Could not load the gallery.<br>' + esc(e.message) + '</p></div></div>'));
+        }
+
+        function paint(g) {
+            var sc = shell(), photos = g.photos || [];
+            var bar = el('<div class="wrap"><div class="btn-row"><button class="btn btn--dark btn--sm">Post or save</button><button class="btn btn--ghost btn--sm">Cover &amp; delete</button></div>' +
+                '<p class="hint">' + photos.length + (photos.length === 1 ? ' photo' : ' photos') + '</p></div>');
+            var btns = bar.querySelectorAll('button');
+            btns[0].addEventListener('click', function () { push(function () { renderSocialPicks(code, clientName); }); });
+            btns[1].addEventListener('click', function () { push(function () { renderGalleryManage(code, clientName); }); });
+            sc.appendChild(bar);
+            if (!photos.length) { sc.appendChild(el('<p class="empty">No photos in this gallery yet.</p>')); return; }
+            var wall = el('<div class="wall"><div></div><div></div></div>');
+            photos.forEach(function (p, i) {
+                var b = el('<button class="wall__p" aria-label="Photo ' + (i + 1) + '"><img src="' + esc(p.thumb_url) + '" loading="lazy" alt=""></button>');
+                b.querySelector('img').addEventListener('load', function () { b.style.aspectRatio = 'auto'; });
+                b.addEventListener('click', function () { openViewer(photos, i); });
+                wall.children[i % 2].appendChild(b);
+            });
+            sc.appendChild(wall);
+        }
+    }
+
+    /** Full-screen photos, swipe left and right. Items: { url, thumb_url, label? }. */
+    function openViewer(items, start) {
+        var close = overlay(
+            '<div class="viewer" role="dialog" aria-label="Photos"><div class="viewer__bar"><span class="viewer__n"></span><button class="viewer__x" aria-label="Close">✕</button></div>' +
+            '<div class="viewer__track"></div></div>', false);
+        var box = close.node, track = box.querySelector('.viewer__track'), n = box.querySelector('.viewer__n');
+        var slides = items.map(function (p) {
+            var sl = el('<div class="viewer__s"><img alt=""></div>');
+            track.appendChild(sl);
+            return sl.firstChild;
+        });
+        function show(i) {
+            n.textContent = (items[i].label ? items[i].label + ' · ' : '') + (i + 1) + ' of ' + items.length;
+            // This photo and its neighbours: the thumbnail at once, full quality over it.
+            [i, i + 1, i - 1].forEach(function (k) {
+                if (!slides[k] || slides[k]._on) return;
+                slides[k]._on = true;
+                slides[k].src = items[k].thumb_url || items[k].url;
+                var full = new Image();
+                full.onload = function () { slides[k].src = full.src; };
+                full.src = items[k].url;
+            });
+        }
+        var cur = -1;
+        function sync() {
+            var i = Math.max(0, Math.min(items.length - 1, Math.round(track.scrollLeft / (track.clientWidth || 1))));
+            if (i !== cur) { cur = i; show(i); }
+        }
+        track.addEventListener('scroll', sync, { passive: true });
+        track.scrollLeft = start * track.clientWidth;
+        cur = start;
+        show(start);
+        box.querySelector('.viewer__x').addEventListener('click', function () { close(); });
+    }
+
+    // Overlays (viewer, message composer) close with the phone's back button.
+    var openOverlay = null;
+    function overlay(html, veil) {
+        var node = el(html), v = veil ? el('<div class="sheet-veil"></div>') : null, after = null;
+        if (v) { document.body.appendChild(v); v.addEventListener('click', function () { close(); }); }
+        document.body.appendChild(node);
+        history.pushState({ overlay: 1 }, '');
+        openOverlay = function () {
+            openOverlay = null;
+            node.remove();
+            if (v) v.remove();
+            if (after) after();
+        };
+        function close(then) {
+            if (!openOverlay) return;
+            after = typeof then === 'function' ? then : null;
+            history.back();
+        }
+        close.node = node;
+        return close;
     }
 
     // ═════════════════════════════════════════════════════════════
@@ -674,13 +1117,15 @@
         screen.appendChild(wrap);
 
         // Hero
-        var when = fmtDate(s.session_date) + (s.session_time ? ' · ' + fmtClock(s.session_time) : '');
+        var when = whenText(s.session_date, s.session_time);
+        var resched = d.reschedule || { pending: null, history: [] };
         wrap.appendChild(el(
             '<div class="hero">' +
                 '<div class="hero__top">' +
                     '<span class="avatar">' + esc(initials(s.client_name)) + '</span>' +
                     '<div><div class="hero__name">' + esc(s.client_name) + '</div>' +
-                    '<div class="hero__meta">' + esc((s.package_type || 'Session') + ' · ' + when) + '</div></div>' +
+                    '<div class="hero__when">' + esc(resched.pending ? 'Needs a new date' : when) + '</div>' +
+                    '<div class="hero__meta">' + esc(shootName({ shoot: d.shoot, package_type: s.package_type })) + '</div></div>' +
                 '</div>' +
                 '<div class="hero__pills">' +
                     '<span class="pill pill--stage"><span class="pill__dot"></span>' + esc(stageMeta(s.current_stage).label) + '</span>' +
@@ -695,6 +1140,12 @@
         });
         var heroPost = wrap.querySelector('.hero-post');
         if (heroPost) heroPost.addEventListener('click', function () { focusSection('post'); });
+
+        wrap.appendChild(buildWhatsApp(d));
+        if (resched.pending) wrap.appendChild(buildScheduleCard(s, code, resched));
+
+        // Their photos first, with the uploads right under them
+        if (d.gallery && d.gallery.photo_count > 0 && d.gallery.preview) wrap.appendChild(buildGalleryPeek(d, code));
 
         // Primary actions
         var actions = el(
@@ -718,6 +1169,9 @@
             push(function () { renderGalleryUpload(d); });
         });
         wrap.appendChild(actions);
+        var uploads = actions;
+
+        if (d.shoot) wrap.appendChild(buildShootCard(d));
 
         // Contact & logistics
         var contact = el('<div class="card"><div class="card__title">Contact &amp; shoot</div></div>');
@@ -754,7 +1208,7 @@
         ].forEach(function (r) { if (r) contact.appendChild(r); });
         wrap.appendChild(contact);
 
-        wrap.appendChild(buildScheduleCard(s, code));
+        if (!resched.pending) wrap.appendChild(buildScheduleCard(s, code, resched));
         wrap.appendChild(buildPostingCard(d, code));
 
         // Payment — figures come from the server so the app never recomputes.
@@ -958,7 +1412,9 @@
         } else {
             gal.appendChild(el('<p class="empty" style="padding:10px 0;">Nothing delivered yet.<br>Use <strong>Deliver to Gallery</strong> when the edit is done.</p>'));
         }
-        wrap.appendChild(gal);
+        // With photos in it, the gallery belongs up by the uploads.
+        if (d.gallery && d.gallery.photo_count > 0) wrap.insertBefore(gal, uploads.nextSibling);
+        else wrap.appendChild(gal);
 
         // Timeline
         wrap.appendChild(buildTimeline(d));
@@ -1087,13 +1543,46 @@
     // ── Reschedule / cancel ──────────────────────────────────────
     // The server moves (or removes) the Google Calendar event itself; the
     // reply says whether that worked, and that is what the toast reports.
+    function refreshOverviewQuietly() {
+        TwellerApi.fetchOverview().then(function (d) {
+            state.overview = d;
+            refreshHomeBadge((d.reschedules || []).length);
+        }).catch(function () {});
+    }
+
+    function laterError(e) {
+        return /HTTP 404|No route/i.test(e.message)
+            ? 'The website needs Tweller Bookings plugin 3.83.0 for this. Update it, then try again.'
+            : 'Could not reschedule: ' + e.message;
+    }
+
     function calendarNote(r) {
         return (r && r.calendar && r.calendar.message) ? ' ' + r.calendar.message : '';
     }
 
-    function buildScheduleCard(s, code) {
+    function whenText(date, time) {
+        return fmtDate(date) + (time ? ' · ' + fmtClock(time) : '');
+    }
+
+    /** Every date change on this booking, newest first. */
+    function buildDateHistory(history) {
+        if (!history || !history.length) return null;
+        var box = el('<div class="dlog"><div class="dlog__t">Date changes</div></div>');
+        history.forEach(function (h) {
+            var from = whenText(h.from_date, h.from_time);
+            var line = h.type === 'held' ? 'Taken off ' + from + ', new date to be decided'
+                : h.type === 'restored' ? 'Kept the original date, ' + from
+                : 'Moved from ' + from + ' to ' + whenText(h.to_date, h.to_time);
+            box.appendChild(el('<div class="dlog__i"><strong>' + esc(line) + '</strong><span>' + esc(fmtStamp(h.at)) + (h.reason ? ' · “' + esc(h.reason) + '”' : '') + '</span></div>'));
+        });
+        return box;
+    }
+
+    function buildScheduleCard(s, code, resched) {
+        var pending = resched.pending;
         var hasEmail = !!s.client_email;
-        var card = el('<div class="card" id="sec-booking"><div class="card__title">Booking</div></div>');
+        var card = el('<div class="card' + (pending && s.current_stage !== 'cancelled' ? ' card--warn' : '') + '" id="sec-booking"><div class="card__title">' + (pending && s.current_stage !== 'cancelled' ? 'Needs a new date' : 'Booking') + '</div></div>');
+        var log = buildDateHistory(resched.history);
 
         if (s.current_stage === 'cancelled') {
             card.appendChild(el('<p class="hint" style="margin-top:0;">This session is cancelled. Its time slot is open again and it is off your Google Calendar.</p>'));
@@ -1108,8 +1597,38 @@
                 } catch (e) { back.disabled = false; toast('Could not reinstate: ' + e.message, 5000); }
             });
             card.appendChild(back);
+            if (log) card.appendChild(log);
             return card;
         }
+
+        if (pending) {
+            card.appendChild(el(
+                '<div class="kv"><span class="kv__k">Original date</span><span class="kv__v">' + esc(whenText(pending.from_date, pending.from_time)) + '</span></div>'));
+            card.appendChild(el(
+                '<div class="kv"><span class="kv__k">Rescheduled on</span><span class="kv__v">' + esc(fmtStamp(pending.requested_at)) + '</span></div>'));
+            if (pending.reason) card.appendChild(el('<div class="kv"><span class="kv__k">Reason</span><span class="kv__v">' + esc(pending.reason) + '</span></div>'));
+        }
+
+        // Rescheduled, new date still to be decided
+        var later = el(
+            '<div style="display:none;">' +
+                '<p class="hint" style="margin-top:0;">Takes ' + esc(s.client_name) + ' off ' + esc(whenText(s.session_date, s.session_time)) + ', opens that time for other bookings and removes it from your calendar. You\'ll see a reminder on Home until you set the new date.</p>' +
+                '<div class="field"><label>Reason (optional)</label><textarea class="rl-reason" placeholder="e.g. Baby is sick, will message in January"></textarea></div>' +
+                '<div class="btn-row"><button class="btn btn--ghost btn--sm">Back</button><button class="btn btn--dark btn--sm">Reschedule</button></div>' +
+            '</div>'
+        );
+        var laterBtns = later.querySelectorAll('button');
+        laterBtns[0].addEventListener('click', function () { later.style.display = 'none'; btns.style.display = ''; });
+        laterBtns[1].addEventListener('click', async function () {
+            var btn = this;
+            btn.disabled = true;
+            try {
+                var r = await TwellerApi.rescheduleLater(code, later.querySelector('.rl-reason').value.trim(), false);
+                toast('Saved. ' + s.client_name + ' is on your "Needs a new date" list.' + calendarNote(r), 6000);
+                renderSession(code);
+                refreshOverviewQuietly();
+            } catch (e) { btn.disabled = false; toast(laterError(e), 6000); }
+        });
 
         var form = el(
             '<div style="display:none;">' +
@@ -1121,8 +1640,20 @@
         );
         var btns = el('<div class="btn-row"><button class="btn btn--ghost btn--sm">Reschedule…</button><button class="btn btn--danger btn--sm">Cancel session…</button></div>');
         var rsBtn = btns.children[0], cxBtn = btns.children[1];
+        if (pending) {
+            rsBtn.textContent = 'Set new date';
+            rsBtn.className = 'btn btn--dark btn--sm';
+        }
 
-        rsBtn.addEventListener('click', function () { btns.style.display = 'none'; form.style.display = ''; });
+        function openForm() { btns.style.display = 'none'; form.style.display = ''; }
+        rsBtn.addEventListener('click', function () {
+            if (pending) { openForm(); return; }
+            sheet('Reschedule ' + s.client_name, [
+                { label: 'Decide the date later', cls: 'btn--primary', fn: function () { btns.style.display = 'none'; later.style.display = ''; } },
+                { label: 'I have the new date', cls: 'btn--dark', fn: openForm },
+                { label: 'Back' }
+            ]);
+        });
         form.querySelector('.rs-cancel').addEventListener('click', function () { form.style.display = 'none'; btns.style.display = ''; });
         form.querySelector('.rs-save').addEventListener('click', async function () {
             var btn = this;
@@ -1139,6 +1670,7 @@
                 toast('Moved to ' + fmtDate(date) + (time ? ' · ' + fmtClock(time) : '') + '.' +
                     calendarNote(r) + (r.emailed ? ' Client emailed.' : ''), 6000);
                 renderSession(code);
+                refreshOverviewQuietly();
             } catch (e) {
                 btn.disabled = false;
                 btn.textContent = 'Save new date';
@@ -1159,16 +1691,34 @@
                 renderSession(code);
             } catch (e) { cxBtn.disabled = false; toast('Could not cancel: ' + e.message, 5000); }
         }
+        if (pending && pending.from_date) {
+            var keep = el('<button class="btn btn--ghost btn--sm">Keep the original date</button>');
+            keep.addEventListener('click', async function () {
+                if (!confirm('Put ' + s.client_name + ' back on ' + whenText(pending.from_date, pending.from_time) + '? Check that nobody else has booked that time since.')) return;
+                keep.disabled = true;
+                try {
+                    var r = await TwellerApi.rescheduleLater(code, '', true);
+                    toast('Back on the original date.' + calendarNote(r), 5000);
+                    renderSession(code);
+                    refreshOverviewQuietly();
+                } catch (e) { keep.disabled = false; toast('Could not restore: ' + e.message, 5000); }
+            });
+            btns.classList.add('btn-row--wrap');
+            btns.insertBefore(keep, cxBtn);
+        }
+
         cxBtn.addEventListener('click', function () {
             var opts = [];
             if (hasEmail) opts.push({ label: 'Cancel and email the client', cls: 'btn--danger', fn: function () { doCancel(true); } });
             opts.push({ label: 'Cancel without emailing', cls: hasEmail ? 'btn--ghost' : 'btn--danger', fn: function () { doCancel(false); } });
             opts.push({ label: 'Keep the session', cls: 'btn--ghost' });
-            sheet('Cancel ' + s.client_name + '\'s session on ' + fmtDate(s.session_date) + '? It comes off your Google Calendar and the slot opens up. Payments are not refunded automatically.', opts);
+            sheet('Cancel ' + s.client_name + '\'s session' + (s.session_date ? ' on ' + fmtDate(s.session_date) : '') + '? It comes off your Google Calendar and the slot opens up. Payments are not refunded automatically.', opts);
         });
 
         card.appendChild(btns);
+        card.appendChild(later);
         card.appendChild(form);
+        if (log) card.appendChild(log);
         return card;
     }
 
@@ -3973,6 +4523,10 @@
             toast('Saved.');
         });
         wrap.appendChild(card);
+
+        var wa = el('<div class="card"><div class="card__title">WhatsApp</div><p class="hint" style="margin-top:0;">Your intro and the messages you can tap to send from a client\'s screen.</p><button class="btn btn--wa">' + WA_ICON + 'Edit my messages</button></div>');
+        wa.querySelector('button').addEventListener('click', function () { push(renderWhatsAppSettings); });
+        wrap.appendChild(wa);
 
         wrap.appendChild(el(
             '<div class="card"><div class="card__title">The flow</div><p class="hint" style="margin:0;">' +

@@ -344,6 +344,25 @@ var TwellerApi = (function () {
         });
     }
 
+    /** Reschedule with the new date still to be decided (undo = keep the original date). */
+    async function rescheduleLater(code, reason, undo) {
+        try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
+        return postForm(base() + '/automation/session/' + encodeURIComponent(code) + '/reschedule-later', {
+            reason: reason || '', undo: undo ? '1' : ''
+        });
+    }
+
+    /** Galleries that are ready or sent, with cover photos. Cached for instant opening. */
+    async function fetchAlbums() {
+        var data = await getJson(base() + '/automation/albums?' + keyParam());
+        try { localStorage.setItem('tb_albums_cache', JSON.stringify(data.albums || [])); } catch (e) {}
+        return data.albums || [];
+    }
+
+    function cachedAlbums() {
+        try { return JSON.parse(localStorage.getItem('tb_albums_cache') || '[]') || []; } catch (e) { return []; }
+    }
+
     /** Cancel a booking (keeps the record, frees the slot, removes the calendar event). */
     async function cancelSession(code, reason, notify) {
         try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
@@ -511,6 +530,9 @@ var TwellerApi = (function () {
         updateSession: updateSession,
         rescheduleSession: rescheduleSession,
         cancelSession: cancelSession,
+        rescheduleLater: rescheduleLater,
+        fetchAlbums: fetchAlbums,
+        cachedAlbums: cachedAlbums,
         reinstateSession: reinstateSession,
         verifyReceipt: verifyReceipt,
         proofFilenames: proofFilenames,

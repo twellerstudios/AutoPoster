@@ -1,4 +1,4 @@
-# Tweller Bookings Mobile (v0.3)
+# Tweller Bookings Mobile
 
 The studio in your pocket. Full client management from your phone — create
 bookings, track the pipeline, upload culling proofs, deliver full-quality
@@ -39,6 +39,21 @@ orders.
   Google Photos). Follows each client's sharing choice from booking: "do not
   post" blocks sharing, "up to 5" is counted across every post, already-posted
   photos are tagged.
+- **WhatsApp** — two green buttons on every client: **Send message** starts with
+  your intro ("Hey {name},") plus suggestions you tap to add, **Open chat** goes
+  straight to their chat with nothing typed. Edit both under **Settings**.
+- **What was booked** — session type, package and backdrop (with its picture and
+  any extras) on the client's screen, in **Up next** and in the client list.
+- **Albums** — finished shoots show as pictures (Home, and **Clients → Albums**),
+  cropped to the faces. The app looks at the first six photos and uses the
+  clearest one; a cover picked in **Cover & delete** always wins. Faces are found
+  on the phone, nothing is sent anywhere (`www/js/faces.js`, MIT-licensed
+  detector in `www/vendor/face-api/`). A client's photos sit at the top of
+  their screen; tap to open the full gallery and swipe through it.
+- **Reschedule, date to be decided** — takes the session off its date, opens the
+  slot, removes the calendar event, and keeps it under **Needs a new date** on
+  Home (with a badge) until a date is set in the app or wp-admin. The original
+  date, when it was rescheduled and why are kept, with a log of every change.
 - **Reschedule / cancel** — on any session: **Reschedule…** picks a new date and
   time (optionally emailing the client), and the Google Calendar event moves
   with it. **Cancel session…** keeps the record but marks it cancelled, frees
@@ -115,7 +130,8 @@ galleries and orders are all on the website), so a new phone just needs:
 
 Server requirements: Tweller Bookings WP **3.13.0+** (adds the mobile
 management endpoints: `/automation/overview`, `/automation/session/{code}`,
-`/automation/session/{code}/update`). Rescheduling and cancelling need
+`/automation/session/{code}/update`). Backdrops, albums and "date to be decided"
+need **3.83.0+**. Rescheduling and cancelling need
 **3.78.0+** (`/automation/session/{code}/cancel`, date/time on `/update`).
 
 ## Getting an APK without Android Studio (cloud / any Linux box)

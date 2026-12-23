@@ -10,15 +10,21 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  *   can be switched off.
  * - Downloading counts against the client's limit (TwellerFlow2_Social_Posting::claim).
  *   A full-size file is only served once its photo has been claimed.
+ * - People have a portal password of their own, apart from any website account
+ *   with the same email. Nothing here can open or change a WordPress login.
  * - Pages and errors never carry a photo's public address or the shoot code:
  *   either would open the client's own gallery and get round the limit.
  */
 class TwellerFlow2_Social_Portal {
 
-    const ROLE        = 'tweller_social';
+    const ROLE        = 'tweller_social'; // 3.86.0 only, see migrate()
+    const OPT_PEOPLE  = 'tweller_social_people'; // id => name, email, pass, token, key, key_until
+    const OPT_SEEN    = 'tweller_social_seen_';  // + id
+    const COOKIE      = 'tweller_social_session';
     const PATH        = 'social-portal';
     const PAGE        = 'tweller-flow-2-social-portal';
     const OPT_ALBUMS  = 'tweller_social_portal_albums'; // session id => 1 shown / 0 hidden, where the studio decided
+    const STAY_DAYS   = 30;
     const LINK_DAYS   = 7;
     const MIN_PASS    = 10;
 
@@ -27,9 +33,6 @@ class TwellerFlow2_Social_Portal {
         add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
         add_action( 'admin_menu', array( __CLASS__, 'admin_menu' ), 32 );
         add_action( 'admin_post_tweller_social_portal', array( __CLASS__, 'admin_save' ) );
-        // On init: without any WordPress rights they'd get a bare "not allowed" before admin_init.
-        add_action( 'init', array( __CLASS__, 'block_admin' ), 99 );
-        add_filter( 'show_admin_bar', function ( $show ) { return self::only_portal( wp_get_current_user() ) ? false : $show; } );
     }
 
     public static function url( $args = array() ) {
@@ -39,80 +42,111 @@ class TwellerFlow2_Social_Portal {
 
     // ── People ───────────────────────────────────────
 
-    private static function has_role( $user ) {
-        return $user instanceof WP_User && $user->exists() && in_array( self::ROLE, (array) $user->roles, true );
+    private static function records() { $p = get_option( self::OPT_PEOPLE, array() ); return is_array( $p ) ? $p : array(); }
+
+    private static function save_record( $id, $row ) {
+        wp_cache_delete( self::OPT_PEOPLE, 'options' );
+        $all = self::records();
+        if ( $row ) $all[ $id ] = $row; else unset( $all[ $id ] );
+        update_option( self::OPT_PEOPLE, $all, false );
     }
 
-    /** An account that exists for this portal and nothing else. */
-    private static function only_portal( $user ) {
-        return self::has_role( $user ) && array_values( (array) $user->roles ) === array( self::ROLE ) && ! is_super_admin( $user->ID );
+    private static function by_email( $email ) {
+        foreach ( self::records() as $id => $p ) if ( $email !== '' && strcasecmp( $p['email'], $email ) === 0 ) return $p + array( 'id' => $id );
+        return null;
     }
 
-    public static function block_admin() {
-        if ( ! is_admin() || wp_doing_ajax() || ! self::only_portal( wp_get_current_user() ) ) return;
-        wp_safe_redirect( self::url() );
-        exit;
+    /** 3.86.0 made a WordPress user per person. Bring them over, password included. */
+    private static function migrate() {
+        if ( ! get_role( self::ROLE ) ) return;
+        require_once ABSPATH . 'wp-admin/includes/user.php';
+        foreach ( get_users( array( 'role' => self::ROLE ) ) as $u ) {
+            if ( ! self::by_email( $u->user_email ) ) {
+                $joined = get_user_meta( $u->ID, 'tweller_social_joined', true );
+                self::save_record( self::next_id(), array( 'name' => $u->display_name, 'email' => $u->user_email, 'pass' => $joined ? $u->user_pass : '', 'token' => wp_generate_password( 40, false ), 'key' => '', 'key_until' => 0 ) );
+            }
+            if ( array_values( (array) $u->roles ) === array( self::ROLE ) && ! is_multisite() ) wp_delete_user( $u->ID );
+            else $u->remove_role( self::ROLE );
+        }
+        remove_role( self::ROLE );
+    }
+
+    /** Never one that was used before. */
+    private static function next_id() {
+        $n = (int) get_option( 'tweller_social_last_id', 0 ) + 1;
+        update_option( 'tweller_social_last_id', $n, false );
+        return $n;
     }
 
     public static function people() {
-        return array_map( function ( $u ) {
-            return array(
-                'id'     => (int) $u->ID,
-                'name'   => $u->display_name,
-                'email'  => $u->user_email,
-                'joined' => (bool) get_user_meta( $u->ID, 'tweller_social_joined', true ),
-                'seen'   => (string) get_user_meta( $u->ID, 'tweller_social_seen', true ),
-            );
-        }, get_users( array( 'role' => self::ROLE, 'orderby' => 'display_name' ) ) );
+        self::migrate();
+        $out = array();
+        foreach ( self::records() as $id => $p ) {
+            $out[] = array( 'id' => (int) $id, 'name' => $p['name'], 'email' => $p['email'], 'joined' => $p['pass'] !== '', 'seen' => (string) get_option( self::OPT_SEEN . $id, '' ) );
+        }
+        return $out;
     }
 
-    /** @return array|WP_Error { id, link, emailed } */
+    /** @return array|WP_Error { id, name, link, emailed } */
     public static function add_person( $name, $email ) {
+        self::migrate();
         $name  = sanitize_text_field( $name );
         $email = sanitize_email( $email );
         if ( $name === '' ) return new WP_Error( 'no_name', 'Add their name.', array( 'status' => 400 ) );
         if ( ! is_email( $email ) ) return new WP_Error( 'bad_email', 'That email address does not look right.', array( 'status' => 400 ) );
-        if ( email_exists( $email ) ) {
-            return new WP_Error( 'email_taken', 'That email already has an account on your website. Use a different email for the portal.', array( 'status' => 409 ) );
-        }
-        if ( ! get_role( self::ROLE ) ) add_role( self::ROLE, 'Social Media', array() );
-
-        $base = sanitize_user( 'social-' . sanitize_title( $name ), true );
-        $login = $base; $i = 2;
-        while ( username_exists( $login ) ) $login = $base . '-' . $i++;
-        $id = wp_insert_user( array(
-            'user_login' => $login, 'user_email' => $email, 'user_pass' => wp_generate_password( 32 ),
-            'display_name' => $name, 'first_name' => $name, 'role' => self::ROLE,
-        ) );
-        if ( is_wp_error( $id ) ) return new WP_Error( 'user_failed', $id->get_error_message(), array( 'status' => 400 ) );
+        $have = self::by_email( $email );
+        if ( $have ) return new WP_Error( 'already_on', $have['name'] . ' is already on the portal with that email. Tap their name to send the link again.', array( 'status' => 409 ) );
+        $id = self::next_id();
+        self::save_record( $id, array( 'name' => $name, 'email' => $email, 'pass' => '', 'token' => wp_generate_password( 40, false ), 'key' => '', 'key_until' => 0 ) );
         return self::invite( $id );
     }
 
     /** A fresh set-password link, emailed to them and returned for WhatsApp. */
     public static function invite( $id ) {
-        $user = get_userdata( (int) $id );
-        // Never for other accounts: this would hand out an admin's password reset.
-        if ( ! self::only_portal( $user ) ) return new WP_Error( 'not_found', 'That person is not on the portal.', array( 'status' => 404 ) );
-        $key = get_password_reset_key( $user );
-        if ( is_wp_error( $key ) ) return new WP_Error( 'no_link', $key->get_error_message(), array( 'status' => 500 ) );
-        $link = self::url( array( 'key' => $key, 'login' => rawurlencode( $user->user_login ) ) );
+        self::migrate();
+        $p = self::records()[ (int) $id ] ?? null;
+        if ( ! $p ) return new WP_Error( 'not_found', 'That person is not on the portal.', array( 'status' => 404 ) );
+        $key = (int) $id . '-' . wp_generate_password( 40, false );
+        $p['key'] = hash( 'sha256', $key );
+        $p['key_until'] = time() + self::LINK_DAYS * DAY_IN_SECONDS;
+        self::save_record( (int) $id, $p );
+        $link = self::url( array( 'key' => $key ) );
         $N    = 'TwellerFlow2_Notifications';
-        $body = "<h2 style='color:#101010; font-weight:600;'>Hi " . esc_html( $user->display_name ) . "</h2>"
+        $body = "<h2 style='color:#101010; font-weight:600;'>Hi " . esc_html( $p['name'] ) . "</h2>"
             . '<p>Use the button below to choose your password for the Tweller Studios social media portal. There you can see the albums that are OK to post, then pick and download photos.</p>'
             . $N::email_button_row( $link, 'Choose my password' )
-            . '<p>The link works for ' . self::LINK_DAYS . ' days. After that, sign in with this email address at ' . esc_html( self::url() ) . '</p>';
-        $sent = $N::send_raw( $user->user_email, 'Your Tweller Studios social media portal', $body );
-        return array( 'id' => (int) $user->ID, 'name' => $user->display_name, 'link' => $link, 'emailed' => (bool) $sent );
+            . '<p>The link works for ' . self::LINK_DAYS . ' days. After that, sign in with this email address at ' . esc_html( self::url() ) . '</p>'
+            . '<p>This password is only for the portal. If you also have an account on our website, that one stays as it is.</p>';
+        $sent = $N::send_raw( $p['email'], 'Your Tweller Studios social media portal', $body );
+        return array( 'id' => (int) $id, 'name' => $p['name'], 'link' => $link, 'emailed' => (bool) $sent );
     }
 
     public static function remove_person( $id ) {
-        $user = get_userdata( (int) $id );
-        if ( ! self::has_role( $user ) ) return new WP_Error( 'not_found', 'That person is not on the portal.', array( 'status' => 404 ) );
-        if ( ! self::only_portal( $user ) ) { $user->remove_role( self::ROLE ); return true; }
-        WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-        require_once ABSPATH . 'wp-admin/includes/user.php';
-        if ( is_multisite() ) $user->remove_role( self::ROLE ); else wp_delete_user( $user->ID );
+        self::migrate();
+        if ( ! isset( self::records()[ (int) $id ] ) ) return new WP_Error( 'not_found', 'That person is not on the portal.', array( 'status' => 404 ) );
+        self::save_record( (int) $id, null );
+        delete_option( self::OPT_SEEN . (int) $id );
         return true;
+    }
+
+    // ── Staying signed in ────────────────────────────
+
+    // The cookie is signed with the person's own token, which changes with
+    // their password and goes when they are removed.
+    private static function sign( $id, $until, $token ) { return hash_hmac( 'sha256', "$id|$until|$token", wp_salt( 'auth' ) ); }
+
+    private static function set_cookie( $value, $until ) {
+        setcookie( self::COOKIE, $value, array( 'expires' => $until, 'path' => '/', 'secure' => is_ssl(), 'httponly' => true, 'samesite' => 'Lax' ) );
+    }
+
+    /** Whoever is looking: a portal person, the studio itself, or null. */
+    private static function visitor() {
+        $c = explode( '|', (string) wp_unslash( is_string( $_COOKIE[ self::COOKIE ] ?? '' ) ? ( $_COOKIE[ self::COOKIE ] ?? '' ) : '' ) );
+        if ( count( $c ) === 3 && (int) $c[1] > time() ) {
+            $p = self::records()[ (int) $c[0] ] ?? null;
+            if ( $p && $p['pass'] !== '' && hash_equals( self::sign( (int) $c[0], (int) $c[1], $p['token'] ), $c[2] ) ) return array( 'id' => (int) $c[0], 'name' => $p['name'], 'token' => $p['token'] );
+        }
+        return current_user_can( 'manage_options' ) ? array( 'id' => 0, 'name' => wp_get_current_user()->display_name, 'token' => '' ) : null;
     }
 
     // ── Albums ───────────────────────────────────────
@@ -242,6 +276,8 @@ class TwellerFlow2_Social_Portal {
 
     // ── The portal itself ────────────────────────────
 
+    private static $nonce = 'tweller_social_portal';
+
     public static function maybe_serve( $wp ) {
         if ( trim( (string) $wp->request, '/' ) !== self::PATH && empty( $_GET['tweller_social'] ) ) return;
         if ( ! defined( 'DONOTCACHEPAGE' ) ) define( 'DONOTCACHEPAGE', true );
@@ -250,31 +286,37 @@ class TwellerFlow2_Social_Portal {
         header( 'X-Frame-Options: DENY' );
         header( 'Referrer-Policy: same-origin' );
 
-        $user = wp_get_current_user();
-        $in   = self::has_role( $user ) || current_user_can( 'manage_options' ); // the studio can look too
+        self::migrate();
+        $me = self::visitor();
+        // The token makes it this person's: signed-out visitors all share one nonce.
+        self::$nonce = 'tweller_social_portal' . ( $me['token'] ?? '' );
         $post = ( $_SERVER['REQUEST_METHOD'] ?? '' ) === 'POST' ? sanitize_key( $_POST['do'] ?? '' ) : '';
-        if ( $post && ! wp_verify_nonce( (string) ( $_POST['_wpnonce'] ?? '' ), 'tweller_social_portal' ) ) {
+        if ( $post && ! wp_verify_nonce( (string) ( $_POST['_wpnonce'] ?? '' ), self::$nonce ) ) {
             if ( $post === 'claim' ) wp_send_json( array( 'message' => 'Your page is out of date. Reload it and try again.' ), 403 );
             self::view( 'login', array( 'error' => 'That took a while, so please try again.' ) );
         }
 
-        if ( ! $in ) {
+        // Also when the studio is signed in to WordPress in the same browser.
+        if ( isset( $_REQUEST['key'] ) ) self::do_password( $post === 'password' );
+        if ( ! $me ) {
             if ( isset( $_GET['preview'] ) || isset( $_GET['file'] ) || isset( $_GET['zip'] ) ) self::stop( 403 );
             if ( $post === 'claim' ) wp_send_json( array( 'message' => 'Please sign in again.' ), 401 );
             if ( $post === 'forgot' ) self::do_forgot();
-            if ( isset( $_REQUEST['key'], $_REQUEST['login'] ) ) self::do_password( $post === 'password' );
             if ( $post === 'login' ) self::do_login();
             self::view( isset( $_GET['forgot'] ) ? 'forgot' : 'login' );
         }
 
-        if ( $post === 'logout' ) { wp_logout(); self::go( self::url() ); }
-        if ( isset( $_GET['key'] ) ) self::go( self::url() );
-        if ( $post === 'claim' ) self::do_claim( $user );
+        if ( $post === 'logout' ) {
+            self::set_cookie( '', time() - DAY_IN_SECONDS );
+            if ( ! $me['id'] ) wp_logout();
+            self::go( self::url() );
+        }
+        if ( $post === 'claim' ) self::do_claim( $me['name'] );
         if ( isset( $_GET['preview'] ) ) self::send_photo( (int) $_GET['preview'], true );
         if ( isset( $_GET['file'] ) )    self::send_photo( (int) $_GET['file'], false );
         if ( isset( $_GET['zip'] ) )     self::send_zip( (int) $_GET['zip'], self::ids( $_GET['ids'] ?? '' ) );
 
-        update_user_meta( $user->ID, 'tweller_social_seen', current_time( 'mysql' ) );
+        if ( $me['id'] ) update_option( self::OPT_SEEN . $me['id'], current_time( 'mysql' ), false );
         if ( isset( $_GET['album'] ) ) {
             $s = self::open_album( (int) $_GET['album'] );
             if ( ! $s ) self::go( self::url() );
@@ -284,7 +326,7 @@ class TwellerFlow2_Social_Portal {
     }
 
     private static function view( $screen, $vars = array() ) {
-        $user = wp_get_current_user();
+        $nonce = wp_create_nonce( self::$nonce );
         $error = $notice = '';
         extract( $vars, EXTR_OVERWRITE );
         header( 'Content-Type: text/html; charset=UTF-8' );
@@ -310,46 +352,46 @@ class TwellerFlow2_Social_Portal {
         if ( self::too_many( 'login', 40, 900 ) || self::too_many( 'login' . strtolower( $email ), 8, 900 ) ) {
             self::view( 'login', array( 'error' => 'Too many tries. Wait 15 minutes, or use “Forgot your password?”.', 'email' => $email ) );
         }
-        $user = get_user_by( 'email', $email );
-        // Other accounts keep to the normal WordPress sign-in and its protections.
-        $ok = self::only_portal( $user ) ? wp_authenticate( $user->user_login, (string) wp_unslash( $_POST['password'] ?? '' ) ) : null;
-        if ( ! $ok instanceof WP_User ) self::view( 'login', array( 'error' => 'That email and password don’t match.', 'email' => $email ) );
-        self::sign_in( $ok );
+        $p = self::by_email( $email );
+        if ( ! $p || $p['pass'] === '' || ! wp_check_password( (string) wp_unslash( $_POST['password'] ?? '' ), $p['pass'] ) ) {
+            self::view( 'login', array( 'error' => 'That email and password don’t match.', 'email' => $email ) );
+        }
+        self::sign_in( $p['id'], $p['token'] );
     }
 
-    private static function sign_in( $user ) {
-        wp_set_auth_cookie( $user->ID, true, is_ssl() );
-        do_action( 'wp_login', $user->user_login, $user );
+    private static function sign_in( $id, $token ) {
+        $until = time() + self::STAY_DAYS * DAY_IN_SECONDS;
+        self::set_cookie( "$id|$until|" . self::sign( $id, $until, $token ), $until );
         self::go( self::url() );
     }
 
     private static function do_forgot() {
-        $user = get_user_by( 'email', sanitize_email( (string) wp_unslash( $_POST['email'] ?? '' ) ) );
-        if ( ! self::too_many( 'forgot', 5, HOUR_IN_SECONDS ) && self::only_portal( $user ) ) self::invite( $user->ID );
+        $p = self::by_email( sanitize_email( (string) wp_unslash( $_POST['email'] ?? '' ) ) );
+        if ( ! self::too_many( 'forgot', 5, HOUR_IN_SECONDS ) && $p ) self::invite( $p['id'] );
         self::view( 'login', array( 'notice' => 'If that email has a portal account, a link to choose a new password is on its way.' ) );
     }
 
     private static function do_password( $save ) {
         $key   = is_string( $_REQUEST['key'] ) ? wp_unslash( $_REQUEST['key'] ) : '';
-        $login = is_string( $_REQUEST['login'] ) ? wp_unslash( $_REQUEST['login'] ) : '';
-        add_filter( 'password_reset_expiration', function () { return self::LINK_DAYS * DAY_IN_SECONDS; } );
-        $user = self::too_many( 'key', 40, 900 ) ? null : check_password_reset_key( $key, $login );
-        if ( ! self::only_portal( $user ) ) self::view( 'login', array( 'error' => 'That link has expired or was already used. Sign in, or use “Forgot your password?” for a new one.' ) );
-        if ( ! $save ) self::view( 'password', array( 'key' => $key, 'login' => $login ) );
+        $id    = (int) $key;
+        $p     = self::too_many( 'key', 40, 900 ) ? null : ( self::records()[ $id ] ?? null );
+        if ( ! $p || $p['key'] === '' || $p['key_until'] < time() || ! hash_equals( $p['key'], hash( 'sha256', $key ) ) ) {
+            self::view( 'login', array( 'error' => 'That link has expired or was already used. Sign in, or use “Forgot your password?” for a new one.' ) );
+        }
+        if ( ! $save ) self::view( 'password', array( 'key' => $key ) );
         $pass = (string) wp_unslash( $_POST['password'] ?? '' );
-        if ( strlen( $pass ) < self::MIN_PASS ) self::view( 'password', array( 'key' => $key, 'login' => $login, 'error' => 'Use at least ' . self::MIN_PASS . ' characters.' ) );
-        reset_password( $user, $pass );
-        WP_Session_Tokens::get_instance( $user->ID )->destroy_all();
-        update_user_meta( $user->ID, 'tweller_social_joined', 1 );
-        self::sign_in( $user );
+        if ( strlen( $pass ) < self::MIN_PASS ) self::view( 'password', array( 'key' => $key, 'error' => 'Use at least ' . self::MIN_PASS . ' characters.' ) );
+        $p = array( 'pass' => wp_hash_password( $pass ), 'token' => wp_generate_password( 40, false ), 'key' => '', 'key_until' => 0 ) + $p;
+        self::save_record( $id, $p );
+        self::sign_in( $id, $p['token'] );
     }
 
     /** Count the chosen photos as posted and say where to fetch them. */
-    private static function do_claim( $user ) {
+    private static function do_claim( $who ) {
         $s = self::open_album( (int) ( $_POST['album'] ?? 0 ) );
         if ( ! $s ) wp_send_json( array( 'message' => 'This album is no longer available.' ), 404 );
         $ids = self::ids( $_POST['ids'] ?? '' );
-        $r   = TwellerFlow2_Social_Posting::claim( $s, $ids, $user->display_name );
+        $r   = TwellerFlow2_Social_Posting::claim( $s, $ids, $who );
         if ( is_wp_error( $r ) ) wp_send_json( array( 'message' => $r->get_error_message() ), $r->get_error_data()['status'] ?? 400 );
         $files = array();
         foreach ( TwellerFlow2_Gallery::get_photos( $s->id ) as $p ) {

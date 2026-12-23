@@ -22,7 +22,14 @@ function http( $url, $post = null, $jar = null, $follow = true ) {
 function nonce( $html ) { return preg_match( '/name="_wpnonce" value="([^"]+)"/', $html, $m ) ? $m[1] : ''; }
 global $wpdb; $T = $wpdb->prefix;
 $wpdb->query( "DELETE FROM {$T}options WHERE option_name LIKE '%transient%tw_sp_%' OR option_name LIKE 'tweller_social_p%'" ); wp_cache_flush();
-foreach ( get_users( array( 'role' => 'tweller_social' ) ) as $u ) $P::remove_person( $u->ID );
+foreach ( $P::people() as $p ) $P::remove_person( $p['id'] );
+// Someone added under 3.86.0 keeps their place and password
+add_role( 'tweller_social', 'Social Media', array() );
+$old = wp_insert_user( array( 'user_login' => 'social-old', 'user_email' => 'old@example.test', 'user_pass' => 'an-old-password-1', 'display_name' => 'Old Hand', 'role' => 'tweller_social' ) );
+update_user_meta( $old, 'tweller_social_joined', 1 );
+ok( count( $P::people() ) === 1 && $P::people()[0]['joined'] && ! get_userdata( $old ), '3.86.0 person moved over, website user gone', $P::people() );
+$oj = tempnam( sys_get_temp_dir(), 'sp' ); $x = http( $P::url(), array( 'do' => 'login', '_wpnonce' => nonce( http( $P::url(), null, $oj ) ), 'email' => 'old@example.test', 'password' => 'an-old-password-1' ), $oj );
+ok( strpos( $x, 'Sign out' ) !== false, 'and signs in with the same password' ); $P::remove_person( $P::people()[0]['id'] );
 $by = array(); foreach ( $wpdb->get_results( "SELECT * FROM {$T}tweller_sessions" ) as $s ) $by[ $s->client_name ] = $s;
 $avery = $by['Avery Joseph']; $blake = $by['Blake Thomas']; $casey = $by['Casey Ali']; $drew = $by['Drew Mohammed'];
 $C = 'TwellerFlow2_Image_Consent';
@@ -33,13 +40,12 @@ $A = $ids( $avery );
 // Who
 $r = $P::add_person( 'Sam Post', 'sam@example.test' );
 ok( ! is_wp_error( $r ) && strpos( $r['link'], 'key=' ), 'person added with a set-password link', $r );
-ok( is_wp_error( $P::add_person( 'X', get_option( 'admin_email' ) ) ), 'an existing website account cannot be turned into one' );
-ok( is_wp_error( $P::invite( 1 ) ), 'no password link is ever made for an admin' );
+ok( is_wp_error( $P::add_person( 'Sam', 'SAM@example.test' ) ), 'same person is not added twice' );
 $jar = tempnam( sys_get_temp_dir(), 'sp' ); $anon = tempnam( sys_get_temp_dir(), 'sp' );
 $h = http( $r['link'], null, $anon ); ok( strpos( $h, 'Choose your password' ) !== false, 'link opens the password page', substr( $h, 0, 200 ) );
 http( $r['link'] ); // a WhatsApp preview must not use the link up
-$f = array( 'do' => 'password', 'key' => '', 'login' => '', '_wpnonce' => nonce( $h ) );
-preg_match( '/name="key" value="([^"]+)"/', $h, $m ); $f['key'] = $m[1]; preg_match( '/name="login" value="([^"]+)"/', $h, $m ); $f['login'] = $m[1];
+$f = array( 'do' => 'password', 'key' => '', '_wpnonce' => nonce( $h ) );
+preg_match( '/name="key" value="([^"]+)"/', $h, $m ); $f['key'] = $m[1];
 $x = http( $P::url(), $f + array( 'password' => 'short' ), $anon ); ok( strpos( $x, 'at least 10' ) !== false, 'short password refused' );
 $x = http( $P::url(), $f + array( 'password' => 'a-good-password-1' ), $jar ); ok( strpos( $x, 'Ready to post' ) !== false, 'password saved and signed in', substr( strip_tags( $x ), 0, 200 ) );
 $x = http( $r['link'], null, $anon ); ok( strpos( $x, 'expired or was already used' ) !== false, 'link works once' );
@@ -86,12 +92,21 @@ ok( count( $P::log_rows() ) >= 2 && $P::log_rows()[0]['who'] === 'Sam Post', 'st
 $C::set( $avery->id, 'declined' ); http( $r1['files'][0]['url'], null, $jar ); ok( $code === 404, 'consent withdrawn: even counted files stop', $code ); $C::set( $avery->id, 'limited' );
 
 // Elsewhere on the site
-http( admin_url(), null, $jar, false ); ok( $code === 302 && strpos( $head, 'social-portal' ) || strpos( $head, 'tweller_social' ), 'wp-admin sends them back to the portal', $head );
+// Somebody who already has a website account, an admin at that
+$adm = get_userdata( 1 ); $before = $adm->user_pass; $aj = tempnam( sys_get_temp_dir(), 'sp' );
+$w = $P::add_person( 'Stephen', $adm->user_email ); ok( ! is_wp_error( $w ), 'email with a website account can be added', $w );
+$h = http( $w['link'], null, $aj ); preg_match( '/name="key" value="([^"]+)"/', $h, $m );
+$x = http( $P::url(), array( 'do' => 'password', 'key' => $m[1], '_wpnonce' => nonce( $h ), 'password' => 'portal-only-pass' ), $aj ); ok( strpos( $x, 'Sign out' ) !== false, 'they get in with the link' );
+clean_user_cache( 1 ); ok( get_userdata( 1 )->user_pass === $before, 'their website password is unchanged' );
+http( admin_url(), null, $aj, false ); ok( $code === 302 && strpos( $head, 'wp-login' ), 'the portal does not sign them in to WordPress', $head );
+ok( strpos( file_get_contents( $aj ), 'wordpress_' ) === false, 'and sets no WordPress cookie' );
+$c = json_decode( http( home_url( '/?rest_route=/wp/v2/users/me' ), null, $aj ), true ); ok( $code === 401, 'or in the website API', $c );
+file_put_contents( $aj, preg_replace( '/(tweller_social_session\s+)\d+/', '${1}' . $r['id'], file_get_contents( $aj ) ) ); ok( strpos( http( $P::url(), null, $aj ), 'Sign out' ) === false, 'altered cookie refused' );
 $rest = json_decode( http( home_url( '/?rest_route=/tweller-flow-2/v1/automation/social-portal' ), null, $jar ), true ); ok( in_array( $code, array( 401, 403 ), true ), 'studio data needs the studio key', $code );
 $g = http( $P::url(), null, tempnam( sys_get_temp_dir(), 'sp' ) );
-$x = http( $P::url(), array( 'do' => 'login', '_wpnonce' => nonce( $g ), 'email' => get_option( 'admin_email' ), 'password' => 'admin' ) ); ok( strpos( $x, 'don’t match' ) !== false, 'admin accounts cannot sign in here' );
+$x = http( $P::url(), array( 'do' => 'login', '_wpnonce' => nonce( $g ), 'email' => get_option( 'admin_email' ), 'password' => 'admin' ) ); ok( strpos( $x, 'don’t match' ) !== false, 'a website password does not open the portal' );
 for ( $i = 0; $i < 9; $i++ ) $x = http( $P::url(), array( 'do' => 'login', '_wpnonce' => nonce( $g ), 'email' => 'sam@example.test', 'password' => 'wrong' ) );
 ok( strpos( $x, 'Too many tries' ) !== false, 'password guessing is stopped' );
-$uid = $P::people()[0]['id']; $P::remove_person( $uid ); $x = http( $P::url(), null, $jar ); ok( strpos( $x, 'Sign in' ) !== false && strpos( $x, '>Avery<' ) === false, 'removed person is out straight away' );
+$P::remove_person( $r['id'] ); $x = http( $P::url(), null, $jar ); ok( strpos( $x, 'Sign in' ) !== false && strpos( $x, '>Avery<' ) === false, 'removed person is out straight away' );
 $wpdb->query( "DELETE FROM {$T}options WHERE option_name LIKE '%transient%tw_sp_%'" ); delete_option( 'tweller_social_posted_' . $avery->id );
 echo $fail ? "\n$fail FAILED\n" : "\nALL PASS\n"; exit( $fail ? 1 : 0 );

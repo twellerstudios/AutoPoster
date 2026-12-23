@@ -2,7 +2,6 @@
 /** The social media portal's pages. @var string $screen login|forgot|password|albums|album */
 $css   = TWELLER_FLOW_2_PLUGIN_URL . 'public/css/social-portal.css?v=' . TWELLER_FLOW_2_VERSION;
 $js    = TWELLER_FLOW_2_PLUGIN_URL . 'public/js/social-portal.js?v=' . TWELLER_FLOW_2_VERSION;
-$nonce = wp_create_nonce( 'tweller_social_portal' );
 $form  = '<form method="post" action="' . esc_url( self::url() ) . '"><input type="hidden" name="_wpnonce" value="' . esc_attr( $nonce ) . '">';
 $inside = in_array( $screen, array( 'albums', 'album' ), true );
 $left  = function ( $info ) { return $info['limit'] === null ? 'No limit' : ( $info['remaining'] === 0 ? 'All ' . $info['limit'] . ' used' : $info['remaining'] . ' left to post' ); };
@@ -37,7 +36,7 @@ $left  = function ( $info ) { return $info['limit'] === null ? 'No limit' : ( $i
             <p class="alt"><a href="<?php echo esc_url( self::url() ); ?>">Back to sign in</a></p>
         <?php else : ?>
             <h1>Choose your password</h1><p>At least <?php echo (int) self::MIN_PASS; ?> characters. Next time, sign in with your email address.</p>
-            <input type="hidden" name="key" value="<?php echo esc_attr( $key ); ?>"><input type="hidden" name="login" value="<?php echo esc_attr( $login ); ?>">
+            <input type="hidden" name="key" value="<?php echo esc_attr( $key ); ?>">
             <label for="password">New password</label><input id="password" type="password" name="password" minlength="<?php echo (int) self::MIN_PASS; ?>" autocomplete="new-password" required>
             <button class="btn" name="do" value="password">Save and sign in</button>
         <?php endif; ?>

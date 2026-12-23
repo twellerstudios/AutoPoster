@@ -2603,6 +2603,12 @@
         view.appendChild(screen);
     }
 
+    // Android's downloadFile ignores `recursive` and fails when the folder is
+    // missing, so make it first. mkdir rejects when it is already there.
+    async function makeFolder(FS, path, directory) {
+        try { await FS.mkdir({ path: path, directory: directory, recursive: true }); } catch (e) {}
+    }
+
     /**
      * Hand full-quality photos to the phone's share sheet (Instagram,
      * Facebook, WhatsApp…). Resolves true when shared, false when the sheet
@@ -2612,10 +2618,11 @@
         var FS = capPlugin('Filesystem'), Share = capPlugin('Share');
         if (isNativeApp() && FS && Share) {
             var uris = [];
+            await makeFolder(FS, 'share', 'CACHE');
             for (var i = 0; i < list.length; i++) {
                 onProgress(i + 1, list.length);
                 var path = 'share/' + list[i].filename;
-                await FS.downloadFile({ url: list[i].url, path: path, directory: 'CACHE', recursive: true });
+                await FS.downloadFile({ url: list[i].url, path: path, directory: 'CACHE' });
                 uris.push((await FS.getUri({ path: path, directory: 'CACHE' })).uri);
             }
             try {
@@ -2657,20 +2664,29 @@
                 { directory: 'EXTERNAL_STORAGE', prefix: 'Pictures/' + folder, label: 'Pictures/' + folder },
                 { directory: 'DOCUMENTS', prefix: folder, label: 'Documents/' + folder }
             ];
+            // The phone refused the file, as opposed to the internet dropping.
+            var refused = function (e) { return /ENOENT|EACCES|EPERM|EEXIST|permission|denied/i.test(String(e && e.message)); };
             for (var t = 0; t < targets.length; t++) {
+                var to = targets[t];
+                var put = function (photo, name) {
+                    return FS.downloadFile({ url: photo.url, path: to.prefix + '/' + name, directory: to.directory });
+                };
                 try {
+                    await makeFolder(FS, to.prefix, to.directory);
                     for (var i = 0; i < list.length; i++) {
                         onProgress(i + 1, list.length);
-                        await FS.downloadFile({
-                            url: list[i].url,
-                            path: targets[t].prefix + '/' + list[i].filename,
-                            directory: targets[t].directory,
-                            recursive: true
-                        });
+                        try { await put(list[i], list[i].filename); }
+                        catch (e) {
+                            // A copy left by an earlier install can't be replaced: save beside it.
+                            if (!refused(e)) throw e;
+                            await put(list[i], list[i].filename.replace(/(\.\w+)?$/, '-' + Date.now() + '$1'));
+                        }
                     }
-                    return targets[t].label;
+                    return to.label;
                 } catch (e) {
-                    if (t === targets.length - 1) throw e;
+                    if (/ENOSPC/.test(String(e && e.message))) throw new Error('your phone is out of space.');
+                    if (!refused(e)) throw new Error('the download was interrupted. Check your internet and try again.');
+                    if (t === targets.length - 1) throw new Error('your phone would not let the app save photos. Try Share instead.');
                 }
             }
         }

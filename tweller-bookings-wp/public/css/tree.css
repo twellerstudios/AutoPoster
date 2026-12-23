@@ -150,6 +150,11 @@ details[open] summary::after { transform: translateY(4px) rotate(225deg); }
 
 .cue { position: absolute; z-index: 3; top: calc(9px + env(safe-area-inset-top, 0px)); left: 14px; margin: 0; padding: 10px 17px; border-radius: 22px; width: max-content; max-width: calc(100vw - 80px); text-align: center; font-weight: 600; font-size: 15px; background: var(--card); color: var(--ink); box-shadow: 0 8px 22px -8px rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .25s; }
 .cue.on { opacity: 1; }
+.soon { position: absolute; z-index: 3; left: 14px; top: calc(62px + env(safe-area-inset-top, 0px)); width: 116px; padding: 5px 5px 8px; border-radius: 16px; background: var(--card); box-shadow: 0 10px 26px -10px rgba(0, 0, 0, .6); text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transform: scale(.9); transform-origin: 0 0; transition: opacity .3s, transform .3s var(--out), visibility .3s; }
+.soon.on { opacity: 1; visibility: visible; transform: none; }
+.soon canvas { display: block; width: 106px; height: 106px; border-radius: 12px; background: #2a5546; }
+.soon span { display: block; margin-top: 6px; font-size: 13px; font-weight: 600; line-height: 1.2; }
+.btn:disabled { opacity: .72; cursor: default; }
 .toast { position: absolute; z-index: 9; left: 50%; top: calc(14px + env(safe-area-inset-top, 0px)); width: max-content; max-width: 88vw; padding: 13px 18px; border-radius: 14px; background: var(--ink); color: var(--card); font-size: 15px; box-shadow: 0 12px 30px -10px rgba(0, 0, 0, .6), inset 0 0 0 1px rgba(226, 194, 126, .35); transform: translate(-50%, -90px); visibility: hidden; transition: transform .4s var(--out), visibility .4s; }
 .toast.on { transform: translate(-50%, 0); visibility: visible; }
 .nojs { position: fixed; inset: auto 0 0; margin: 0; padding: 20px; background: var(--card); text-align: center; z-index: 20; }

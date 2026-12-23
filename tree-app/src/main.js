@@ -20,7 +20,7 @@ const RIBBONS = [['#e2c27e', 'Gold'], ['#f7efdc', 'Cream'], ['#a01d26', 'Red'], 
 const PATTERNS = [['plain', 'Plain'], ['stripe', 'Stripes'], ['candy', 'Candy cane'], ['dots', 'Dots'], ['check', 'Check'], ['stars', 'Stars'], ['trees', 'Trees'], ['snow', 'Snowflakes'], ['holly', 'Holly'], ['hibiscus', 'Hibiscus']];
 
 // ── Without 3D the page still works: every step has a button ──
-const flat = new Proxy({ on: {}, want: {}, work: null, tweens: null }, { get: (t, k) => (k in t ? t[k] : k === 'then' ? undefined : () => (['place', 'fetch', 'giveBack', 'reveal', 'auto', 'tween', 'wait'].includes(k) ? Promise.resolve() : null)) });
+const flat = new Proxy({ on: {}, want: {}, work: null, tweens: null, run: null }, { get: (t, k) => (k in t ? t[k] : k === 'then' ? undefined : () => (['place', 'fetch', 'giveBack', 'reveal', 'auto', 'tween', 'wait'].includes(k) ? Promise.resolve() : null)) });
 
 // ── Showing things ──
 function size() {
@@ -138,11 +138,15 @@ function opened(g, back, del) {
 // ── Wrapping a gift, the way you would at the kitchen table ──
 const thumb = (k) => { const i = CHOICES.items.indexOf(k); return h('i.thumb', { style: `background-position:${(i % 4) * 33.3333}% ${(i >> 2) * 33.3333}%` }); };
 const fresh = () => { const c = COLOURS[0]; return { item: 'teddy', message: '', from: (() => { try { return localStorage.getItem('tw_from') || ''; } catch (e) { return ''; } })(), wrapped: false, tied: false, design: { shape: 'cube', size: 1, pattern: 'stars', finish: 'satin', paper: c[0], ink: c[1], ribbon: 'cross', ribbonColor: '#e2c27e', bow: 'classic', topper: 'none', tag: 'classic' } }; };
-const leave = () => { wrapping = 0; world.end(); world.look('tree'); treeScreen(); if (history.state && history.state.wrap) { quiet = true; history.back(); } };
+const leave = () => { wrapping = 0; preview(false); world.end(); world.look('tree'); treeScreen(); if (history.state && history.state.wrap) { quiet = true; history.back(); } };
 const swap = (patch, keep = true) => { Object.assign(draft.design, patch); draft.design = { ...draft.design }; const g = world.work; if (g && keep) world.redesign(draft.design); play('tap'); };
+// "How it will look": the finished gift, up in the corner until the real one matches it
+const pic = h('canvas', { 'aria-hidden': 'true' }), soon = h('div.soon', { 'aria-hidden': 'true' }, pic, h('span', 'How it will look')); app.append(soon); let picAsk = 0;
+function preview(on, tied) { cancelAnimationFrame(picAsk); soon.classList.toggle('on', !!on && world !== flat); if (on) picAsk = requestAnimationFrame(() => { if (draft && wrapping && world !== flat) world.preview(draft.design, pic, tied); }); }
+const working = (text) => { const b = btn(text, null); b.disabled = true; return b; };
 function wrapStep(n) {
   if (!wrapping) { draft = draft && draft.slug === tree.slug ? draft : { ...fresh(), slug: tree.slug }; if (!(history.state && history.state.wrap)) history.pushState({ wrap: 1, t: 1 }, ''); world.begin(draft.design, { to: tree.name, from: draft.from, item: draft.item }); }
-  wrapping = n; unerror(); world.clearRoll(); world.on.progress = null; world.on.finish = null; const back = () => (n > 1 ? wrapStep(n - 1) : leave());
+  wrapping = n; unerror(); preview(false); world.clearRoll(); world.on.progress = null; world.on.finish = null; const back = () => (n > 1 ? wrapStep(n - 1) : leave());
   STEPS[n](back);
 }
 const STEPS = {
@@ -161,22 +165,27 @@ const STEPS = {
   },
   4(back) {
     const d = () => draft.design, act = h('div.actions'), rail = h('div.slot');
-    const arrange = () => { if (draft.wrapped) { world.to({ lid: 1, wrap: 1, ribbon: 0, bow: 0, tag: 0, item: 0 }); world.clearRoll(); world.look('stage'); world.setMode('spin'); say(); act.replaceChildren(btn('Get the ribbon', () => wrapStep(5))); } else { world.to({ lid: 1, wrap: 0, ribbon: 0, bow: 0, tag: 0, item: 0 }); if (world.work && world.work.v.wrap < 0) world.work.v.wrap = 0; world.roll(true); world.look('sheet'); world.setMode('wrap'); say('Drag to fold the paper'); act.replaceChildren(btn('Wrap it for me', () => { say(); world.auto('wrap').then(done); })); } size(); };
+    const arrange = () => { if (draft.wrapped) { world.to({ lid: 1, wrap: 1, ribbon: 0, bow: 0, tag: 0, item: 0 }); preview(false); world.clearRoll(); world.look('stage'); world.setMode('spin'); say(); act.replaceChildren(btn('Get the ribbon', () => wrapStep(5))); } else { world.to({ lid: 1, wrap: 0, ribbon: 0, bow: 0, tag: 0, item: 0 }); if (world.work && world.work.v.wrap < 0) world.work.v.wrap = 0; world.roll(true); world.look('sheet'); world.setMode('wrap'); world.unroll(); preview(true, false); say('Drag to fold the paper'); act.replaceChildren(btn('Wrap it for me', () => { going = true; say(); preview(false); act.replaceChildren(working('Wrapping it…')); world.auto('wrap').then((ok) => ok !== false && done()); })); } size(); };
+    let going = false; const change = (p) => { swap(p); if (draft.wrapped) return; preview(true, false); if (!going) world.roll(true); };
     const done = () => { if (wrapping !== 4 || draft.wrapped) return; draft.wrapped = true; play('thud'); arrange(); };
-    const pats = () => rail.replaceChildren(choice('Pattern', PATTERNS.map(([v, t]) => [v, t, h('i.paper', { style: `background-image:url(${patternCanvas({ ...d(), pattern: v }, 96).toDataURL()})` })]), d().pattern, (v) => { swap({ pattern: v }); draft.wrapped || world.roll(true); }, 'rail.papers'));
-    const fin = () => rail.replaceChildren(choice('Finish', [['matte', 'Matte'], ['satin', 'Satin'], ['foil', 'Foil'], ['kraft', 'Recycled']], d().finish, (v) => { swap({ finish: v }); draft.wrapped || world.roll(true); }, 'pills'));
-    const own = () => { const pick = (k, t) => h('label.own', h('input', { type: 'color', value: d()[k], onchange: (e) => { swap({ [k]: e.target.value }); draft.wrapped || world.roll(true); } }), h('span', t)); rail.replaceChildren(h('div.owns', pick('paper', 'Paper'), pick('ink', 'Print'))); };
-    let tab = 'pattern'; const draw = () => ({ pattern: pats, finish: fin, own }[tab]()), cols = choice('Paper colour', COLOURS.map(([p, i, t]) => [p, t, h('i.duo', { style: `background:linear-gradient(135deg,${p} 62%,${i} 62%)` })]), d().paper, (p) => { const c = COLOURS.find((x) => x[0] === p); swap({ paper: c[0], ink: c[1] }); draft.wrapped || world.roll(true); draw(); }, 'rail.colours');
-    world.on.finish = done; world.on.progress = () => say();
+    const pats = () => rail.replaceChildren(choice('Pattern', PATTERNS.map(([v, t]) => [v, t, h('i.paper', { style: `background-image:url(${patternCanvas({ ...d(), pattern: v }, 96).toDataURL()})` })]), d().pattern, (v) => change({ pattern: v }), 'rail.papers'));
+    const fin = () => rail.replaceChildren(choice('Finish', [['matte', 'Matte'], ['satin', 'Satin'], ['foil', 'Foil'], ['kraft', 'Recycled']], d().finish, (v) => change({ finish: v }), 'pills'));
+    const own = () => { const pick = (k, t) => h('label.own', h('input', { type: 'color', value: d()[k], onchange: (e) => change({ [k]: e.target.value }) }), h('span', t)); rail.replaceChildren(h('div.owns', pick('paper', 'Paper'), pick('ink', 'Print'))); };
+    let tab = 'pattern'; const draw = () => ({ pattern: pats, finish: fin, own }[tab]()), cols = choice('Paper colour', COLOURS.map(([p, i, t]) => [p, t, h('i.duo', { style: `background:linear-gradient(135deg,${p} 62%,${i} 62%)` })]), d().paper, (p) => { const c = COLOURS.find((x) => x[0] === p); change({ paper: c[0], ink: c[1] }); draw(); }, 'rail.colours');
+    world.on.finish = done; world.on.progress = () => { say(); preview(false); };
     show('wrap', { body: [head('Choose the paper', back, 4), choice('Paper options', [['pattern', 'Pattern'], ['finish', 'Finish'], ['own', 'Own colours']], tab, (v) => { tab = v; draw(); size(); }, 'tabs'), rail, cols, act] }); draw(); arrange();
   },
   5(back) {
     const d = () => draft.design, act = h('div.actions'), rail = h('div.slot'); let tab = 'ribbon';
-    const arrange = () => { const none = d().ribbon === 'none'; if (none) draft.tied = true; if (draft.tied) { world.to({ lid: 1, wrap: 1, ribbon: 1, bow: 1, tag: 0 }); world.setMode('spin'); say(); act.replaceChildren(btn('Sign the tag', () => wrapStep(6))); } else { world.to({ lid: 1, wrap: 1, ribbon: 0, bow: 0, tag: 0 }); world.setMode('ribbon'); say('Drag to pull the ribbon round'); act.replaceChildren(btn('Tie it for me', () => { say(); world.auto('ribbon').then(done); })); } world.look('stage'); size(); };
+    const next = () => act.replaceChildren(btn('Sign the tag', () => wrapStep(6)));
+    const arrange = () => { if (d().ribbon === 'none') draft.tied = true; if (draft.tied) { preview(false); world.to({ lid: 1, wrap: 1, ribbon: 1, bow: 1, tag: 0 }); world.setMode('spin'); say(); next(); } else { preview(true, true); world.to({ lid: 1, wrap: 1, ribbon: 0, bow: 0, tag: 0 }); world.setMode('ribbon'); say('Pick a ribbon or just drag'); act.replaceChildren(btn('Tie it for me', () => tie())); } world.look('stage'); size(); };
     const done = () => { if (wrapping !== 5 || draft.tied) return; draft.tied = true; play('bow'); arrange(); };
-    const draw = () => rail.replaceChildren({ ribbon: () => choice('Ribbon', [['cross', 'Crossed'], ['band', 'One band'], ['corner', 'Corners'], ['twine', 'Twine'], ['none', 'None']], d().ribbon, (v) => { const was = d().ribbon; swap({ ribbon: v, ...(v === 'none' ? { bow: 'none' } : was === 'none' ? { bow: 'classic' } : {}) }); arrange(); }, 'pills'), bow: () => choice('Bow', [['classic', 'Classic'], ['full', 'Big and full'], ['curls', 'Curls'], ['none', 'No bow']], d().bow, (v) => { swap({ bow: v }); }, 'pills'), extra: () => choice('Extra', [['none', 'Nothing'], ['holly', 'Holly'], ['cane', 'Candy cane'], ['cinnamon', 'Cinnamon'], ['bell', 'Bells'], ['star', 'Star']], d().topper, (v) => { swap({ topper: v }); }, 'pills') }[tab]());
-    world.on.finish = done; world.on.progress = () => say();
-    show('wrap', { body: [head('Tie it up', back, 5), choice('Ribbon options', [['ribbon', 'Ribbon'], ['bow', 'Bow'], ['extra', 'Finishing touch']], tab, (v) => { tab = v; if (v !== 'ribbon' && !draft.tied) { say(); world.auto('ribbon').then(done); } draw(); size(); }, 'tabs'), rail, choice('Ribbon colour', RIBBONS.map(([c, t]) => [c, t, h('i.duo', { style: `background:${c}` })]), d().ribbonColor, (c) => swap({ ribbonColor: c }), 'rail.colours'), act] }); draw(); arrange();
+    // Whatever you pick goes straight onto the box, so you see the real thing
+    const tie = (again) => { say(); preview(false); draft.tied = false; act.replaceChildren(working('Tying it…')); world.auto('ribbon', again).then((ok) => ok !== false && done()); };
+    const put = (p) => { swap(p); if (d().ribbon === 'none') { arrange(); world.pop(); } else if (p.ribbon) tie(true); else if (!draft.tied) { if (!world.run) tie(); } else if (p.bow || p.topper) world.pop(); };
+    const draw = () => rail.replaceChildren({ ribbon: () => choice('Ribbon', [['cross', 'Crossed'], ['band', 'One band'], ['corner', 'Corners'], ['twine', 'Twine'], ['none', 'None']], d().ribbon, (v) => { const was = d().ribbon; put({ ribbon: v, ...(v === 'none' ? { bow: 'none' } : was === 'none' ? { bow: 'classic' } : {}) }); }, 'pills'), bow: () => choice('Bow', [['classic', 'Classic'], ['full', 'Big and full'], ['curls', 'Curls'], ['none', 'No bow']], d().bow, (v) => put({ bow: v }), 'pills'), extra: () => choice('Extra', [['none', 'Nothing'], ['holly', 'Holly'], ['cane', 'Candy cane'], ['cinnamon', 'Cinnamon'], ['bell', 'Bells'], ['star', 'Star']], d().topper, (v) => put({ topper: v }), 'pills') }[tab]());
+    world.on.finish = done; world.on.progress = () => { say(); preview(false); };
+    show('wrap', { body: [head('Tie it up', back, 5), choice('Ribbon options', [['ribbon', 'Ribbon'], ['bow', 'Bow'], ['extra', 'Finishing touch']], tab, (v) => { tab = v; draw(); size(); }, 'tabs'), rail, choice('Ribbon colour', RIBBONS.map(([c, t]) => [c, t, h('i.duo', { style: `background:${c}` })]), d().ribbonColor, (c) => put({ ribbonColor: c }), 'rail.colours'), act] }); draw(); arrange();
   },
   6(back) {
     world.to({ lid: 1, wrap: 1, ribbon: 1, bow: 1, tag: 1, item: 0 }); world.look('stage'); world.setMode('spin'); say(); let t; const bot = trap();
@@ -229,7 +238,7 @@ function edit() {
 }
 
 // ── Start ──
-addEventListener('popstate', () => { if (quiet) { quiet = false; return; } if (screen === 'create') { undress(); return; } if (wrapping) { if (wrapping > 1) { history.pushState({ wrap: 1, t: 1 }, ''); wrapStep(wrapping - 1); } else { wrapping = 0; world.end(); treeScreen(); } return; } if (screen === 'busy') return; world.end(); route(); });
+addEventListener('popstate', () => { if (quiet) { quiet = false; return; } if (screen === 'create') { undress(); return; } if (wrapping) { if (wrapping > 1) { history.pushState({ wrap: 1, t: 1 }, ''); wrapStep(wrapping - 1); } else { wrapping = 0; preview(false); world.end(); treeScreen(); } return; } if (screen === 'busy') return; world.end(); route(); });
 const slugNow = () => { const m = location.search.match(/tweller_tree=([a-z0-9-]+)/i); if (m) return m[1] === 'new' ? '' : m[1]; const base = new URL(cfg.home, location.href).pathname; return location.pathname.toLowerCase().startsWith(base) ? location.pathname.slice(base.length).replace(/\/.*$/, '').toLowerCase() : ''; };
 async function route() {
   const slug = slugNow(), hash = new URLSearchParams(location.hash.slice(1)); if (!slug) return home();

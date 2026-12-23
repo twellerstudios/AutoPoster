@@ -122,7 +122,22 @@ export class World {
   end() { if (this.work) { this.scene.remove(this.work); disposeTree(this.work); this.work = null; } this.clearRoll(); this.mode = 'tree'; }
   to(goal, now = false) { Object.assign(this.goal, goal); if (now || this.calm) { Object.assign(this.work.v, goal); this.work.apply(); } this.touch(); }
   redesign(d) { this.work.setDesign(d); this.touch(); }
-  setMode(m) { this.mode = m; this.drag = null; this.moved = 0; this.touch(); }
+  setMode(m) { this.run = null; this.mode = m; this.drag = null; this.moved = 0; this.touch(); }
+  /** The sheet runs out from under the roll. */
+  unroll() {
+    const g = this.work; if (!g || this.calm || g.design.shape === 'round') return; const p = g.paper, set = (k) => { p.group.scale.x = k; p.group.position.z = -(p.long / 2) * (1 - k); }; play('paper');
+    this.tween(620, (t) => set(this.work === g && g.paper === p && this.goal.wrap <= 0 ? max(0.02, 1 - (1 - t) ** 3) : 1));
+  }
+  /** A small picture of the finished gift, drawn in the same light as the real one. */
+  preview(design, cv, tied) {
+    const g = new Gift(design), r = this.renderer, s = Math.floor(min(150, this.w, this.h)), cam = new THREE.PerspectiveCamera(24, 1, 0.5, 40), hidden = this.scene.children.filter((o) => !o.isLight && o.visible && o !== this.key.target), z = g.size;
+    Object.assign(g.v, { tag: 0, ribbon: tied ? 1 : 0, bow: tied ? 1 : 0 }); g.apply(); g.position.copy(STAGE); hidden.forEach((o) => { o.visible = false; }); this.scene.add(g);
+    const up = tied && (design.bow !== 'none' || design.topper !== 'none') ? 0.3 : 0, rad = Math.hypot(z.x, z.y + up, z.z) / 2, d = (rad * 1.04) / sin((12 * PI) / 180), at = STAGE.clone().setY((z.y + up) / 2);
+    cam.position.set(at.x + sin(0.55) * cos(0.45) * d, at.y + sin(0.45) * d, at.z + cos(0.55) * cos(0.45) * d); cam.lookAt(at);
+    r.setScissorTest(true); r.setScissor(0, 0, s, s); r.setViewport(0, 0, s, s); r.shadowMap.needsUpdate = true; r.render(this.scene, cam);
+    const px = Math.floor(s * this.dpr), c = cv.getContext('2d'); cv.width = cv.height = px; c.drawImage(this.canvas, 0, this.canvas.height - px, px, px, 0, 0, px, px);
+    r.setScissorTest(false); r.setViewport(0, 0, this.w, this.h); this.scene.remove(g); disposeTree(g); hidden.forEach((o) => { o.visible = true; }); this.touch(); r.render(this.scene, this.camera); return true;
+  }
   /** The roll the sheet was cut from, with the pattern showing. */
   roll(show) {
     this.clearRoll(); const g = this.work; if (!show || g.design.shape === 'round') return; const s = g.size, len = g.paper.wide, m = new THREE.Group(), geo = new THREE.CylinderGeometry(0.19, 0.19, len, 32, 1, false), uv = geo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 1.9, uv.getY(i) * len / 0.62);
@@ -185,8 +200,21 @@ export class World {
     }
   }
   finish() { const f = this.on.finish; this.drag = null; const m = this.mode; this.mode = 'busy'; f && f(m); }
-  /** The button that does the same as dragging. */
-  async auto(key) { this.mode = 'busy'; if (key === 'wrap') this.clearRoll(true); const from = max(0, this.goal[key]), g = this.work; let k = -1; await this.tween(this.calm ? 1 : 1900 * (1 - from) + 100, (t) => { if (this.work !== g) return; const p = from + (1 - from) * ease(t); this.goal[key] = p; g.v[key] = p; if (Math.floor(p * 9) !== k) { k = Math.floor(p * 9); play(key === 'wrap' ? 'paper' : 'ribbon'); } }); }
+  /** The button that does the same as dragging. It always plays, even with reduced motion: it was asked for. Resolves false if something else took over. */
+  async auto(key, again) {
+    const g = this.work, wrap = key === 'wrap', run = {}; if (again) { this.goal[key] = 0; if (!wrap) this.goal.bow = 0; }
+    this.mode = 'busy'; this.drag = null; this.run = run; if (wrap) this.clearRoll(true);
+    const from = max(0, min(1, this.goal[key])); let k = -1, closer = !wrap;
+    await this.tween(wrap ? 500 + 2300 * (1 - from) : 550 + 900 * (1 - from), (t) => {
+      if (this.work !== g || this.run !== run) return; const q = wrap ? t : min(1, t / 0.66), p = from + (1 - from) * (0.5 - 0.5 * cos(q * PI)); this.goal[key] = g.v[key] = p;
+      if (!wrap) { const b = max(0, (t - 0.62) / 0.38); this.vel.bow = 0; this.goal.bow = g.v.bow = b ? 1 + 2.2 * (b - 1) ** 3 + 1.2 * (b - 1) ** 2 : 0; }   // the bow springs open as the ribbon meets
+      if (!closer && p > 0.5) { closer = true; this.look('stage'); }   // move in while the ends fold, not after
+      if (Math.floor(p * 9) !== k) { k = Math.floor(p * 9); play(wrap ? 'paper' : 'ribbon'); }
+    });
+    return this.work === g && this.run === run;
+  }
+  /** A new bow or topper pops on. */
+  pop() { const g = this.work; if (!g || this.calm || this.run) return; g.v.bow = 0.35; this.vel.bow = 0; this.goal.bow = 1; this.touch(); }
   tap(e) {
     if (this.mode !== 'tree') return; const b = this.canvas.getBoundingClientRect(), v = new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), ray = new THREE.Raycaster(); this.camera.updateMatrixWorld(); ray.setFromCamera(v, this.camera);
     let best = null, near = Infinity; const box = new THREE.Box3(), hit = new THREE.Vector3(); this.pile.children.forEach((o) => { box.setFromObject(o).expandByScalar(0.05); const p = ray.ray.intersectBox(box, hit); if (p && o.visible) { const d = p.distanceTo(ray.ray.origin); if (d < near) { near = d; best = o; } } }); if (best) { play('tap'); this.on.pick && this.on.pick(best.userData.id); }
@@ -202,7 +230,7 @@ export class World {
     const g = this.work;
     if (g) {
       let live = false; for (const k of Object.keys(g.v)) { const a = g.v[k], b = this.goal[k]; if (a === b) continue; if ((k === 'bow' || k === 'tag') && b > 0) { this.vel[k] = (this.vel[k] + (b - a) * 190 * dt) * exp(-dt * 13); g.v[k] = a + this.vel[k] * dt; if (abs(b - g.v[k]) < 0.002 && abs(this.vel[k]) < 0.02) g.v[k] = b; } else { const r = { lid: 5, wrap: 13, ribbon: 12, item: 4.5 }[k] || 9; g.v[k] = a + (b - a) * (1 - exp(-dt * r)); if (abs(b - g.v[k]) < 0.002) g.v[k] = b; } live = true; }
-      if (live) { g.apply(); this.touch(); }
+      if (live || g.drawn !== g.stamp()) { g.apply(); this.touch(); }   // also when something set g.v directly
       if (g.item && g.item.visible) { g.item.userData.spin.rotation.y += dt * 0.7; g.item.userData.spin.position.y = sin(now / 700) * 0.035; this.renderer.shadowMap.needsUpdate = true; }
       if ((this.mode === 'shake' || this.mode === 'unwrap') && !this.drag) { const k = 1 - exp(-dt * 9); g.position.x += (STAGE.x - g.position.x) * k; g.rotation.z += -g.rotation.z * k; }
     }

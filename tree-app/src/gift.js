@@ -303,9 +303,10 @@ export class Gift extends THREE.Group {
   setDesign(d) {
     const { item } = this; [...this.children].forEach((c) => { if (c !== item) { this.remove(c); disposeTree(c); } }); this.tag = null; this.design = d; this.build();
   }
+  stamp() { return Object.values(this.v).join(); }
   /** Put the current amounts (this.v) on screen. */
   apply() {
-    const { v, size, design } = this; if (!this.tag || !this.bow) return;
+    const { v, size, design } = this; if (!this.tag || !this.bow) return; this.drawn = this.stamp();
     const l = 1 - v.lid; this.lid.position.set(size.x * 0.95 * smooth(l), size.y + 0.012 + sin(min(1, l) * PI) * 0.75 - (size.y - 0.32) * smooth(max(0, l * 2 - 1)), -size.z * 0.35 * smooth(l)); this.lid.rotation.z = -1.15 * smooth(l);
     this.paper.set(clamp(v.wrap)); this.paper.group.visible = v.wrap >= 0;
     this.body.visible = this.lid.visible = v.wrap < 0.995;

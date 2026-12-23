@@ -1,0 +1,10 @@
+{
+  "name": "tweller-tree-app",
+  "private": true,
+  "description": "The 3D Christmas tree page at /tree/ (built into tweller-bookings-wp/public/js/tree.js)",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/main.js --bundle --minify --format=iife --target=es2020,safari15 --legal-comments=eof --outfile=../tweller-bookings-wp/public/js/tree.js"
+  },
+  "devDependencies": { "esbuild": "^0.25.0", "three": "^0.188.0" }
+}

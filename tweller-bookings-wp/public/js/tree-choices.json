@@ -1,0 +1,14 @@
+{
+  "items": ["teddy","scarf","blackcake","sorrel","pastelle","cuatro","maracas","camera","frame","star","ring","book","car","mug","plane","heart"],
+  "shape": ["cube","flat","tall","long","round"],
+  "pattern": ["plain","stripe","candy","dots","check","stars","trees","snow","holly","hibiscus"],
+  "finish": ["matte","satin","foil","kraft"],
+  "ribbon": ["cross","band","corner","twine","none"],
+  "bow": ["classic","full","curls","none"],
+  "topper": ["none","holly","cane","cinnamon","bell","star"],
+  "tag": ["classic","round","star"],
+  "tree": ["evergreen","frosted","blush","midnight"],
+  "lights": ["warm","colour","ice"],
+  "room": ["dusk","ember","snowday"],
+  "top": ["star","angel","bow"]
+}

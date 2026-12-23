@@ -75,6 +75,9 @@
             return;
         }
 
+        // Paying for white background originals: originals.js says how it went.
+        if (/[?&]originals=1\b/.test(qs)) return;
+
         banner.appendChild(title);
         banner.appendChild(msg);
         tracker.insertBefore(banner, tracker.firstChild);
@@ -477,7 +480,7 @@
     if (isStudio) visitorReady = true;
     var visitorResolvePromise = null; // shared in-flight token resume (warmed on load)
     var likedIds = {};             // photo_id -> true
-    var viewMode = 'all';          // 'all' | 'liked'
+    var viewMode = 'all';          // 'all' | 'liked' | 'originals'
     var pendingReveal = false;     // reveal once the visitor is resolved
 
     var galleryLoaded = false;
@@ -674,6 +677,9 @@
         });
     }
 
+    // From the "your originals are ready" email: no cover to tap first.
+    if (/[?&]view=originals\b/.test(window.location.search)) setTimeout(openGallery, 0);
+
     function revealOrLoad() {
         if (photos.length) {
             revealGallery();
@@ -755,6 +761,7 @@
         if (msgEl) msgEl.style.display = 'none';
 
         buildGrid();
+        syncOriginalsTab();
 
         if (toolbar) toolbar.style.display = '';
         if (grid) grid.style.display = '';
@@ -792,6 +799,10 @@
         if (/[?&]view=liked\b/.test(window.location.search) && tabLiked) {
             setViewMode('liked');
         }
+        if (/[?&]view=originals\b/.test(window.location.search) && countOriginals()) {
+            setViewMode('originals');
+        }
+        document.dispatchEvent(new CustomEvent('tf2:gallery-open', { detail: { token: galleryToken } }));
 
         setTimeout(scrollToGallery, 100);
     }
@@ -1024,7 +1035,12 @@
     }
 
     function setViewMode(mode) {
-        viewMode = (mode === 'liked') ? 'liked' : 'all';
+        viewMode = (mode === 'liked' || mode === 'originals') ? mode : 'all';
+        var tabOrig = document.getElementById('tf2-tab-originals');
+        if (tabOrig) {
+            tabOrig.classList.toggle('tf2-gtab--active', viewMode === 'originals');
+            tabOrig.setAttribute('aria-selected', viewMode === 'originals' ? 'true' : 'false');
+        }
         if (tabAll) {
             tabAll.classList.toggle('tf2-gtab--active', viewMode === 'all');
             tabAll.setAttribute('aria-selected', viewMode === 'all' ? 'true' : 'false');
@@ -1034,11 +1050,23 @@
             tabLiked.setAttribute('aria-selected', viewMode === 'liked' ? 'true' : 'false');
         }
         // Keep the panel pointing at whichever tab currently describes it.
-        if (grid) grid.setAttribute('aria-labelledby', viewMode === 'liked' ? 'tf2-tab-liked' : 'tf2-tab-all');
+        if (grid) grid.setAttribute('aria-labelledby', 'tf2-tab-' + viewMode);
         applyViewFilter();
         // If a print selection is in progress, drop anything the new view
         // hides so "Continue" only ever carries what's on screen.
         if (selMode) { pruneSelectionToVisible(); syncSelectionUI(); }
+    }
+
+    // White background originals the client bought sit in the same album under
+    // their own tab, and after a heading in "All Photos".
+    function isOriginal(photo) { return !!photo && photo.category === 'originals'; }
+    function countOriginals() { return photos.filter(isOriginal).length; }
+    function syncOriginalsTab() {
+        var tab = document.getElementById('tf2-tab-originals'), n = countOriginals();
+        if (!tab || !n) return;
+        tab.style.display = '';
+        document.getElementById('tf2-originals-count').textContent = String(n);
+        tab.addEventListener('click', function() { setViewMode('originals'); syncSlideshowCounts(); });
     }
 
     // In "liked" view, hide the tiles that aren't liked. No re-index — the
@@ -1048,11 +1076,12 @@
         if (!grid) return;
         var showingLiked = (viewMode === 'liked');
         grid.classList.toggle('tf2-gallery__grid--liked', showingLiked);
+        var head = grid.querySelector('.tf2-gallery__cat');
+        if (head) head.style.display = viewMode === 'all' ? '' : 'none';
         var tiles = grid.querySelectorAll('.tf2-gallery__item');
         var shown = 0;
         for (var i = 0; i < tiles.length; i++) {
-            var pid = parseInt(tiles[i].getAttribute('data-photo-id'), 10);
-            var vis = !showingLiked || isLiked(pid);
+            var vis = isIdxVisible(parseInt(tiles[i].getAttribute('data-idx'), 10));
             tiles[i].style.display = vis ? '' : 'none';
             if (vis) shown++;
         }
@@ -1118,6 +1147,12 @@
         grid.innerHTML = '';
 
         photos.forEach(function(photo, idx) {
+            if (idx > 0 && isOriginal(photo) && !isOriginal(photos[idx - 1])) {
+                var cat = document.createElement('h2');
+                cat.className = 'tf2-gallery__cat';
+                cat.textContent = 'Originals';
+                grid.appendChild(cat);
+            }
             var item = document.createElement('div');
             item.className = 'tf2-gallery__item';
 
@@ -1369,6 +1404,7 @@
     // scoped to this, so ordering prints from the Liked tab uses exactly the
     // liked photos and never anything hidden behind the filter.
     function isIdxVisible(idx) {
+        if (viewMode === 'originals') return isOriginal(photos[idx]);
         if (viewMode !== 'liked') return true;
         return !!(photos[idx] && isLiked(photos[idx].id));
     }
@@ -1752,7 +1788,7 @@
     function currentNav() {
         var out = [];
         for (var i = 0; i < photos.length; i++) {
-            if (viewMode !== 'liked' || isLiked(photos[i].id)) out.push(i);
+            if (isIdxVisible(i)) out.push(i);
         }
         return out;
     }
@@ -1918,6 +1954,7 @@
 
     function indicesForScope(scope) {
         if (scope === 'liked') return likedIndices();
+        if (scope === 'originals') return visibleIndices();
         var out = [];
         for (var i = 0; i < photos.length; i++) out.push(i);
         return out;
@@ -1926,12 +1963,13 @@
     // The slideshow plays what is on screen: the whole album, or, on the
     // Liked tab, just the liked photos. The button says which, with a count.
     function slideshowScope() {
+        if (viewMode === 'originals') return 'originals';
         return (viewMode === 'liked' && likedIndices().length) ? 'liked' : 'all';
     }
 
     function syncSlideshowCounts() {
         var scope = slideshowScope();
-        var n = scope === 'liked' ? likedIndices().length : photos.length;
+        var n = indicesForScope(scope).length;
         if (ssCount) ssCount.textContent = String(n);
         if (ssLabel) ssLabel.textContent = scope === 'liked' ? 'Play liked slideshow' : 'Play slideshow';
         if (ssBtn) ssBtn.title = scope === 'liked' ? 'Play your liked photos as a slideshow' : 'Play your photos as a slideshow';
@@ -2015,7 +2053,7 @@
     });
 
     function startSlideshow(scope) {
-        scope = (scope === 'liked') ? 'liked' : 'all';
+        scope = (scope === 'liked' || scope === 'originals') ? scope : 'all';
         ssList = indicesForScope(scope);
         if (!ssList.length) return;
 

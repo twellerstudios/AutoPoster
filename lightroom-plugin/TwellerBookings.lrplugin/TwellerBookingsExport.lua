@@ -18,6 +18,7 @@ local LrTasks         = import 'LrTasks'
 local LrLogger        = import 'LrLogger'
 local LrStringUtils   = import 'LrStringUtils'
 local LrColor         = import 'LrColor'
+local LrPrefs         = import 'LrPrefs'
 
 local logger = LrLogger( 'TwellerBookings' )
 logger:enable( 'logfile' )
@@ -224,8 +225,10 @@ exportServiceProvider.exportPresetFields = {
     { key = 'sessionCode',     default = '' },
     { key = 'localExportDir',  default = '' },
     { key = 'uploadToSite',    default = true },
-    { key = 'uploadTarget',    default = 'gallery' },  -- 'gallery' | 'culling'
+    { key = 'uploadTarget',    default = 'gallery' },  -- 'gallery' | 'culling' | 'previews' | 'originals' | 'none'
     { key = 'notifyCulling',   default = true },
+    { key = 'offerOriginals',  default = false },
+    { key = 'readyOriginals',  default = true },
     { key = 'advanceStage',    default = true },
     { key = 'galleryPassword', default = '' },
     -- New-session fields (for last-minute bookings)
@@ -246,6 +249,16 @@ function exportServiceProvider.updateExportSettings( exportSettings )
         exportSettings.LR_size_resizeType           = 'longEdge'
         exportSettings.LR_size_maxWidth             = 2048
         exportSettings.LR_size_maxHeight            = 2048
+        exportSettings.LR_size_units                = 'pixels'
+        exportSettings.LR_minimizeEmbeddedMetadata  = true
+    elseif exportSettings.uploadTarget == 'previews' then
+        -- White background set: low-res; the website adds the watermark.
+        exportSettings.LR_format                    = 'JPEG'
+        exportSettings.LR_jpeg_quality              = 0.75
+        exportSettings.LR_size_doConstrain          = true
+        exportSettings.LR_size_resizeType           = 'longEdge'
+        exportSettings.LR_size_maxWidth             = 1200
+        exportSettings.LR_size_maxHeight            = 1200
         exportSettings.LR_size_units                = 'pixels'
         exportSettings.LR_minimizeEmbeddedMetadata  = true
     end
@@ -430,6 +443,10 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                 local dest
                 if t == 'culling' then
                     dest = 'Culling / selection portal'
+                elseif t == 'previews' then
+                    dest = 'White background set: previews to sell'
+                elseif t == 'originals' then
+                    dest = 'White background originals the client bought'
                 elseif t == 'none' then
                     dest = 'Local export only'
                 else
@@ -448,6 +465,8 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                     items = {
                         { title = 'Final client gallery — finished, delivery-ready photos', value = 'gallery' },
                         { title = 'Culling / selection portal — proofs the client picks from', value = 'culling' },
+                        { title = 'White background set — low-res previews the client can buy', value = 'previews' },
+                        { title = 'White background originals — edited photos the client bought', value = 'originals' },
                         { title = "Don't upload — export to this computer only",            value = 'none' },
                     },
                     width_in_chars = 42,
@@ -492,6 +511,42 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                 f:checkbox {
                     value = bind 'notifyCulling',
                     title = 'Email the client that their selection gallery is ready (after upload)',
+                },
+            },
+
+            -- ── White background set options ──
+            f:row {
+                visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'previews' end },
+                f:static_text { title = '', width = 120 },
+                f:static_text {
+                    title = 'Exported small, then watermarked along the bottom by the website.\nThe client picks and pays for the ones they want inside their album.',
+                    text_color = LrColor( 0.5, 0.5, 0.5 ),
+                    height_in_lines = 2,
+                },
+            },
+            f:row {
+                visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'previews' end },
+                f:static_text { title = '', width = 120 },
+                f:checkbox {
+                    value = bind 'offerOriginals',
+                    title = 'Email the client the offer when done (their album must be live)',
+                },
+            },
+            f:row {
+                visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'originals' end },
+                f:static_text { title = '', width = 120 },
+                f:static_text {
+                    title = 'Goes into the client\'s album under "Originals", at the size and quality set below.\nPhotos the client did not buy are left out.',
+                    text_color = LrColor( 0.5, 0.5, 0.5 ),
+                    height_in_lines = 2,
+                },
+            },
+            f:row {
+                visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'originals' end },
+                f:static_text { title = '', width = 120 },
+                f:checkbox {
+                    value = bind 'readyOriginals',
+                    title = 'Email the client that their originals are ready (after upload)',
                 },
             },
 
@@ -540,6 +595,8 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     local uploadTarget    = propertyTable.uploadTarget or 'gallery'
     local uploadToSite    = ( uploadTarget ~= 'none' )
     local isCulling       = ( uploadTarget == 'culling' )
+    local isPreviews      = ( uploadTarget == 'previews' )
+    local isOriginals     = ( uploadTarget == 'originals' )
     local notifyCulling   = propertyTable.notifyCulling
     local advanceStage    = propertyTable.advanceStage
     local galleryPassword = trim( propertyTable.galleryPassword )
@@ -569,6 +626,14 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     end
 
     local base = apiBase( siteUrl )
+
+    -- "Get Purchased Originals" runs from a menu, where export settings are
+    -- out of reach, so remember the connection for it.
+    if uploadToSite then
+        local prefs = LrPrefs.prefsForPlugin()
+        prefs.siteUrl = siteUrl
+        prefs.apiKey  = apiKey
+    end
 
     -- Create local export subfolder: localDir/SESSION_CODE/
     local localSessionDir = nil
@@ -611,6 +676,16 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                 sourceName = name
             end
 
+            -- Lightroom's own id for the photo: ties a preview to this exact
+            -- photo (or virtual copy) when the client buys it.
+            local sourceId = ""
+            if isPreviews or isOriginals then
+                local okId, uuid = LrTasks.pcall( function()
+                    return rendition.photo:getRawMetadata( 'uuid' )
+                end )
+                if okId and type( uuid ) == 'string' then sourceId = uuid end
+            end
+
             -- 1. Copy to local folder
             if localSessionDir then
                 local destPath = LrPathUtils.child( localSessionDir, fileName )
@@ -624,12 +699,14 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
 
             -- 2. Upload to WordPress
             if uploadToSite and siteUrl ~= "" then
-                local kind = isCulling and "proof" or "photo"
+                local kind = isCulling and "proof" or isPreviews and "preview" or "photo"
                 progressScope:setCaption( "Uploading " .. kind .. " " .. fileName .. " (" .. photoIndex .. "/" .. nPhotos .. ")" )
 
                 local uploadUrl
                 if isCulling then
                     uploadUrl = base .. "/culling/" .. sessionCode .. "/upload"
+                elseif isPreviews then
+                    uploadUrl = base .. "/originals/" .. sessionCode .. "/preview"
                 else
                     uploadUrl = base .. "/photo-upload"
                 end
@@ -645,10 +722,22 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                     local boundary = "----TwellerBookings" .. tostring( math.random( 100000, 999999 ) )
                     local body = ""
 
-                    if not isCulling then
+                    local function field( name, value )
                         body = body .. "--" .. boundary .. "\r\n"
-                        body = body .. 'Content-Disposition: form-data; name="session_code"\r\n\r\n'
-                        body = body .. sessionCode .. "\r\n"
+                            .. 'Content-Disposition: form-data; name="' .. name .. '"\r\n\r\n'
+                            .. value .. "\r\n"
+                    end
+
+                    if isPreviews then
+                        field( "original_filename", sourceName )
+                        field( "source_id", sourceId )
+                    elseif not isCulling then
+                        field( "session_code", sessionCode )
+                        if isOriginals then
+                            field( "category", "originals" )
+                            field( "source_name", sourceName )
+                            field( "source_id", sourceId )
+                        end
                     else
                         body = body .. "--" .. boundary .. "\r\n"
                         body = body .. 'Content-Disposition: form-data; name="original_filename"\r\n\r\n'
@@ -663,7 +752,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                     end
 
                     -- Gallery password (only on first photo, final gallery only)
-                    if not isCulling and photoIndex == 1 and galleryPassword ~= "" then
+                    if uploadTarget == 'gallery' and photoIndex == 1 and galleryPassword ~= "" then
                         body = body .. "--" .. boundary .. "\r\n"
                         body = body .. 'Content-Disposition: form-data; name="gallery_password"\r\n\r\n'
                         body = body .. galleryPassword .. "\r\n"
@@ -735,6 +824,24 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
         else
             deliveredMsg = "\n\nProofs uploaded. Client NOT notified — send the selection email from the dashboard when ready."
         end
+    elseif ( isPreviews or isOriginals ) and uploadedCount > 0 then
+        -- The booking stage stays as it is; just the emails, if wanted.
+        local wanted = ( isPreviews and propertyTable.offerOriginals ) or ( isOriginals and propertyTable.readyOriginals )
+        if wanted then
+            progressScope:setCaption( "Emailing the client..." )
+            local body = LrHttp.post( base .. "/originals/" .. sessionCode .. ( isPreviews and "/offer" or "/ready" ), "api_key=" .. urlencode( apiKey ), {
+                { field = "Content-Type",  value = "application/x-www-form-urlencoded" },
+                { field = "Authorization", value = "Bearer " .. apiKey },
+            }, "POST", 30 )
+            if body and jsonBool( body, "ok" ) then
+                deliveredMsg = isPreviews and "\n\nThe client has been emailed the offer." or "\n\nThe client has been emailed that their originals are ready."
+            else
+                deliveredMsg = "\n\nThe client was NOT emailed: " .. ( body and jsonValue( body, "message" ) or "no answer from the website" )
+                log( "Originals email warning: " .. tostring( body ) )
+            end
+        else
+            deliveredMsg = "\n\nThe client was not emailed."
+        end
     elseif uploadToSite and uploadedCount > 0 and siteUrl ~= "" then
         local targetStage = advanceStage and "delivered" or "uploaded"
         progressScope:setCaption( "Updating session status..." )
@@ -768,7 +875,10 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     -- Summary dialog — say what actually happened, where.
     local summary
     if uploadToSite then
-        local destName = isCulling and "the culling / selection portal" or "the final client gallery"
+        local destName = isCulling and "the culling / selection portal"
+            or isPreviews and "the client's white background set"
+            or isOriginals and "Originals in the client's album"
+            or "the final client gallery"
         if uploadedCount == 0 then
             summary = "Upload FAILED — none of the " .. nPhotos .. " photos reached " .. destName .. "."
         elseif failedCount > 0 then

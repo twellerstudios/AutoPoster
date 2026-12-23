@@ -230,9 +230,11 @@ class TwellerFlow2_Gallery {
     /**
      * Save a single uploaded photo file to a session gallery.
      * $file is a standard $_FILES entry (or REST file params entry).
+     * $original_id files it under Originals, as the edit of that white
+     * background preview (an earlier edit of the same one is replaced).
      * Returns array( 'ok', 'photo_id', 'filename' ) or WP_Error.
      */
-    public static function save_photo_file( $session, $file ) {
+    public static function save_photo_file( $session, $file, $original_id = 0 ) {
         $session_code = $session->tracking_code;
 
         if ( $file['error'] !== UPLOAD_ERR_OK ) {
@@ -283,6 +285,17 @@ class TwellerFlow2_Gallery {
         // Store in database
         $photo_id = self::insert_photo( $session->id, $session_code, $filename );
 
+        if ( $original_id && $photo_id ) {
+            global $wpdb;
+            $table = $wpdb->prefix . 'tweller_gallery_photos';
+            $old   = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE session_id = %d AND category = 'originals' AND original_id = %d", $session->id, $original_id ) );
+            $wpdb->update( $table, array( 'category' => 'originals', 'original_id' => $original_id ), array( 'id' => $photo_id ) );
+            foreach ( (array) $old as $o ) {
+                self::delete_photo_files( $session_code, array( $o ) );
+                $wpdb->delete( $table, array( 'id' => $o->id ) );
+            }
+        }
+
         // Size + CRC now, while the file is here: downloads stream as ZIPs
         // without re-reading every photo first.
         global $wpdb;
@@ -328,6 +341,15 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
 
+        // Edited white background originals the client bought.
+        $original_id = 0;
+        if ( $request->get_param( 'category' ) === 'originals' ) {
+            $up   = $request->get_file_params()['photo'] ?? array();
+            $name = sanitize_text_field( (string) $request->get_param( 'source_name' ) ) ?: sanitize_text_field( $up['name'] ?? '' );
+            $original_id = TwellerFlow2_Originals::check_delivery( $session, $name, sanitize_text_field( (string) $request->get_param( 'source_id' ) ) );
+            if ( is_wp_error( $original_id ) ) return $original_id;
+        }
+
         // Set gallery password if provided
         if ( ! empty( $password ) ) {
             self::set_password( $session->id, $password );
@@ -339,9 +361,14 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'no_file', 'No photo file provided', array( 'status' => 400 ) );
         }
 
-        $result = self::save_photo_file( $session, $files['photo'] );
+        $result = self::save_photo_file( $session, $files['photo'], $original_id );
         if ( is_wp_error( $result ) ) {
             return $result;
+        }
+        if ( $original_id ) {
+            // Extra photos for an album that is already out: the stage stays put.
+            TwellerFlow2_Originals::refresh_fulfilled( $session->id );
+            return rest_ensure_response( $result );
         }
 
         // Auto-advance: once photos start arriving, move the session to
@@ -410,6 +437,10 @@ class TwellerFlow2_Gallery {
 
         $photos = self::get_photos( $session->id );
 
+        // Originals after the album itself, whatever order they were uploaded in.
+        $is_orig = function ( $p ) { return ( $p->category ?? '' ) === 'originals'; };
+        $photos  = array_merge( array_values( array_filter( $photos, function ( $p ) use ( $is_orig ) { return ! $is_orig( $p ); } ) ), array_values( array_filter( $photos, $is_orig ) ) );
+
         $photo_list = array();
         foreach ( $photos as $photo ) {
             $urls = self::photo_urls( $code, $photo );
@@ -418,6 +449,7 @@ class TwellerFlow2_Gallery {
                 'filename'  => $photo->filename,
                 'url'       => $urls['url'],
                 'thumb_url' => $urls['thumb_url'],
+                'category'  => $photo->category ?? '',
             );
         }
 
@@ -517,7 +549,9 @@ class TwellerFlow2_Gallery {
 
         // Streamed straight to the browser from wherever each photo lives —
         // nothing is built on the server's disk first.
-        $entries = self::zip_entries( $code, $photos );
+        $names = array();
+        foreach ( $photos as $p ) if ( ( $p->category ?? '' ) === 'originals' ) $names[ $p->id ] = 'Originals/' . $p->filename;
+        $entries = self::zip_entries( $code, $photos, $names );
         if ( empty( $entries ) ) {
             return new WP_Error( 'empty', 'The photos in this gallery could not be found.', array( 'status' => 404 ) );
         }
@@ -687,7 +721,9 @@ class TwellerFlow2_Gallery {
 
         $photos = self::get_photos( $session->id );
         $filenames = array();
+        $want = sanitize_key( (string) $request->get_param( 'category' ) );
         foreach ( $photos as $photo ) {
+            if ( ( $photo->category ?? '' ) !== $want ) continue;
             $filenames[] = $photo->filename;
         }
 
@@ -716,6 +752,8 @@ class TwellerFlow2_Gallery {
             remote_key varchar(500) NOT NULL DEFAULT '',
             file_size bigint(20) unsigned NOT NULL DEFAULT 0,
             crc32 varchar(8) NOT NULL DEFAULT '',
+            category varchar(20) NOT NULL DEFAULT '',
+            original_id bigint(20) unsigned NOT NULL DEFAULT 0,
             PRIMARY KEY (id),
             KEY session_id (session_id),
             KEY session_code (session_code),

@@ -102,7 +102,7 @@ class TwellerFlow2_WiPay {
         $type = sanitize_text_field( (string) $request->get_param( 'type' ) );
         $ref  = sanitize_text_field( (string) $request->get_param( 'ref' ) );
 
-        if ( ! in_array( $type, array( 'booking', 'print', 'giftcard', 'extras' ), true ) || $ref === '' ) {
+        if ( ! in_array( $type, array( 'booking', 'print', 'giftcard', 'extras', 'originals' ), true ) || $ref === '' ) {
             self::redirect_with( home_url( '/' ), array( 'payment' => 'error', 'pmsg' => 'Invalid payment link.' ) );
         }
 
@@ -137,6 +137,13 @@ class TwellerFlow2_WiPay {
             }
             $amount   = (float) $ex['amount'];
             $customer = self::customer_fields( $ex['name'], $ex['email'], $ex['phone'] );
+        } elseif ( $type === 'originals' ) {
+            $og = TwellerFlow2_Originals::wipay_details( $ref );
+            if ( is_wp_error( $og ) ) {
+                self::redirect_with( self::entity_url( 'originals', $ref ), array( 'payment' => 'error', 'pmsg' => $og->get_error_message() ) );
+            }
+            $amount   = (float) $og['amount'];
+            $customer = self::customer_fields( $og['name'], $og['email'], $og['phone'] );
         } elseif ( $type === 'giftcard' ) {
             $gc = class_exists( 'TwellerFlow2_Gift_Cards' ) ? TwellerFlow2_Gift_Cards::wipay_details( $ref ) : new WP_Error( 'off', 'Gift cards are not available.' );
             if ( is_wp_error( $gc ) ) {
@@ -372,6 +379,12 @@ class TwellerFlow2_WiPay {
 
     /** The public page a customer should land back on for an entity. */
     private static function entity_url( $type, $ref ) {
+        if ( $type === 'originals' ) {
+            // Back into the client's album, with their set open.
+            $order = $ref !== '' ? TwellerFlow2_Originals::get_order( $ref ) : null;
+            $sess  = $order ? TwellerFlow2_Session::get( $order->session_id ) : null;
+            return $sess ? TwellerFlow2_Originals::client_url( $sess ) : home_url( '/' );
+        }
         if ( $type === 'extras' ) {
             return ( $ref !== '' && class_exists( 'TwellerFlow2_Culling' ) ) ? TwellerFlow2_Culling::get_culling_page_url( $ref ) : home_url( '/' );
         }

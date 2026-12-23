@@ -459,6 +459,34 @@ var TwellerApi = (function () {
         return data;
     }
 
+    // ── White background set ─────────────────────────────────────
+
+    function originalsUrl(code, path) { return base() + '/originals/' + encodeURIComponent(code) + '/' + path; }
+    function fetchOriginals(code) { return getJson(originalsUrl(code, 'studio') + '?' + keyParam()); }
+    function setOriginalsOrder(code, ref, action) { return postForm(originalsUrl(code, 'order-status'), { ref: ref, action: action }); }
+    function sendOriginalsOffer(code) { return postForm(originalsUrl(code, 'offer'), {}); }
+    function sendOriginalsReady(code) { return postForm(originalsUrl(code, 'ready'), {}); }
+    function removeOriginals(code, ids) { return postForm(originalsUrl(code, 'remove'), { ids: ids }); }
+
+    async function sendPhoto(url, blob, filename, fields) {
+        var fd = new FormData();
+        fd.append('photo', blob, filename);
+        Object.keys(fields).forEach(function (k) { fd.append(k, fields[k]); });
+        fd.append('api_key', cfg.apiKey);
+        var res = await fetch(url, { method: 'POST', body: fd, headers: authHeaders() });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || !data.ok) throw new Error(data.message || ('HTTP ' + res.status));
+        return data;
+    }
+    /** A low-res preview for the client to buy. The website watermarks it. */
+    function uploadOriginalPreview(code, blob, filename) {
+        return sendPhoto(originalsUrl(code, 'preview'), blob, filename, { original_filename: filename });
+    }
+    /** An edited photo the client bought: into their album, under Originals. */
+    function uploadOriginal(code, blob, filename) {
+        return sendPhoto(base() + '/photo-upload', blob, filename, { session_code: code, category: 'originals', source_name: filename });
+    }
+
     // ── Image prep ──────────────────────────────────────────────
 
     /**
@@ -541,6 +569,13 @@ var TwellerApi = (function () {
         getSelections: getSelections,
         galleryFilenames: galleryFilenames,
         uploadGalleryPhoto: uploadGalleryPhoto,
+        fetchOriginals: fetchOriginals,
+        setOriginalsOrder: setOriginalsOrder,
+        sendOriginalsOffer: sendOriginalsOffer,
+        sendOriginalsReady: sendOriginalsReady,
+        removeOriginals: removeOriginals,
+        uploadOriginalPreview: uploadOriginalPreview,
+        uploadOriginal: uploadOriginal,
         resizeForProof: resizeForProof
     };
 })();

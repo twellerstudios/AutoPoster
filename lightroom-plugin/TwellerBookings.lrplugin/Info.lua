@@ -11,5 +11,13 @@ return {
         builtInPresetsDir    = 'presets',
     },
 
-    VERSION = { major = 2, minor = 4, revision = 1 },
+    -- Library > Plug-in Extras, and File > Plug-in Extras
+    LrLibraryMenuItems = {
+        { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
+    },
+    LrExportMenuItems = {
+        { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
+    },
+
+    VERSION = { major = 2, minor = 5, revision = 0 },
 }

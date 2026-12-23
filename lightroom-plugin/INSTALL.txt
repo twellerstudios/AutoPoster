@@ -1,3 +1,25 @@
+Tweller Bookings: White Background Sets
+================================================
+
+INSTALL / UPDATE:
+1. Close Lightroom. Replace your "TwellerBookings.lrplugin" folder with this one.
+2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.5.0.
+
+SELL THE FULL SET:
+1. Select the whole shoot. File > Export > Tweller Bookings.
+2. Load sessions and pick the client.
+3. Upload to: "White background set - low-res previews the client can buy".
+   Photos go up small; the website adds the watermark along the bottom.
+
+AFTER A CLIENT PAYS:
+1. Library > Plug-in Extras > Get Purchased Originals.
+2. Their photos appear in Collections > Tweller Originals > [client, date] >
+   "To edit and deliver".
+3. Edit them, then export with Tweller Bookings and choose
+   "White background originals - edited photos the client bought".
+   They land in the client's album under Originals.
+
+
 Tweller Flow — Lightroom Classic Export Plugin
 ================================================
 

@@ -83,6 +83,16 @@ class TwellerFlow2_Tracker_Shortcode {
                         'customerEmail' => $session->client_email,
                     ));
                 }
+                // The full set on white, for clients to buy from.
+                if ( in_array( $session->current_stage, array( 'uploaded', 'delivered' ), true ) && TwellerFlow2_Originals::settings()['enabled'] ) {
+                    wp_enqueue_style( 'tweller-flow-2-originals', TWELLER_FLOW_2_PLUGIN_URL . 'public/css/originals.css', array( 'tweller-flow-2-tracker' ), TWELLER_FLOW_2_VERSION );
+                    wp_enqueue_script( 'tweller-flow-2-originals', TWELLER_FLOW_2_PLUGIN_URL . 'public/js/originals.js', array(), TWELLER_FLOW_2_VERSION, true );
+                    wp_localize_script( 'tweller-flow-2-originals', 'twellerOriginals', array(
+                        'api'   => rest_url( 'tweller-flow-2/v1/originals/' . rawurlencode( $session->tracking_code ) ),
+                        'nonce' => wp_create_nonce( 'wp_rest' ),
+                        'code'  => $session->tracking_code,
+                    ) );
+                }
                 self::render_tracker( $session );
             }
         }
@@ -473,6 +483,10 @@ class TwellerFlow2_Tracker_Shortcode {
                                         <span>Liked</span>
                                         <span class="tf2-gtab__count" id="tf2-liked-count">0</span>
                                     </button>
+                                    <button type="button" class="tf2-gtab" id="tf2-tab-originals" data-view="originals" role="tab" aria-selected="false" aria-controls="tf2-gallery-grid" style="display:none;">
+                                        <span>Originals</span>
+                                        <span class="tf2-gtab__count" id="tf2-originals-count">0</span>
+                                    </button>
                                 </div>
                             </div>
 
@@ -595,6 +609,9 @@ class TwellerFlow2_Tracker_Shortcode {
                             </button>
                         </div>
                     </div>
+
+                    <!-- The full set on white: offer card (filled by originals.js) -->
+                    <div id="tf2-originals-offer" style="display:none;"></div>
 
                     <!-- Masonry photo grid (populated by JS) -->
                     <div class="tf2-gallery__grid" id="tf2-gallery-grid" role="tabpanel" tabindex="0" aria-labelledby="tf2-tab-all" style="display:none;"></div>

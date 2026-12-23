@@ -197,6 +197,7 @@ class TwellerFlow2_Photo_Automation {
                 'filename'  => $p->filename,
                 'url'       => $urls['url'],
                 'thumb_url' => $urls['thumb_url'],
+                'category'  => $p->category ?? '',
             );
         }
 
@@ -343,6 +344,7 @@ class TwellerFlow2_Photo_Automation {
             'total_count'   => array_sum( $stage_counts ),
             'upcoming'      => $upcoming,
             'reschedules'   => TwellerFlow2_Reschedules::pending_list(),
+            'originals'     => TwellerFlow2_Originals::todo(),
             'attention'     => $attention,
             'booking_url'   => self::get_booking_page_url(),
             // Per-session links for the app's "Share booking link" picker.
@@ -563,6 +565,7 @@ class TwellerFlow2_Photo_Automation {
             'links'      => $links,
             'session_type_label' => TwellerFlow2_Session::session_type_label( $session ),
             'shoot'      => self::shoot_info( $session ),
+            'originals'  => TwellerFlow2_Originals::summary( $session ),
             'reschedule' => array(
                 'pending' => TwellerFlow2_Reschedules::pending( $session->id ),
                 'history' => TwellerFlow2_Reschedules::history( $session->id ),

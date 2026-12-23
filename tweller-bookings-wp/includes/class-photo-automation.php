@@ -354,6 +354,7 @@ class TwellerFlow2_Photo_Automation {
             'social_ready'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::ready_list() : array(),
             'packages'      => self::get_packages_list(),
             'session_types' => self::session_types_list(),
+            'trees'         => TwellerFlow2_Trees::app_summary(),
         ));
     }
 

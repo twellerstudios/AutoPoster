@@ -36,6 +36,7 @@ class TwellerFlow2_Trees {
         self::maybe_create_tables();
         add_action( 'parse_request', array( __CLASS__, 'route' ), 0 );
         add_action( 'rest_api_init', array( __CLASS__, 'routes' ) );
+        add_action( 'rest_api_init', array( __CLASS__, 'app_routes' ) );
         add_action( 'admin_menu', array( __CLASS__, 'admin_menu' ), 25 );
         add_action( 'admin_post_tweller_flow_2_trees_save', array( __CLASS__, 'admin_save' ) );
         add_action( 'admin_post_tweller_flow_2_trees_act', array( __CLASS__, 'admin_act' ) );
@@ -615,13 +616,75 @@ class TwellerFlow2_Trees {
 
     public static function admin_page() {
         if ( ! current_user_can( 'manage_options' ) ) return;
+        $s = self::settings();
+        $stats = self::stats();
+        $rows  = self::newest();
+        include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/trees.php';
+    }
+
+    private static function stats() {
         global $wpdb;
         $t = self::trees_table();
         $g = self::gifts_table();
-        $s = self::settings();
-        $stats = $wpdb->get_row( "SELECT (SELECT COUNT(*) FROM $t) trees, (SELECT COUNT(*) FROM $g) gifts, (SELECT COUNT(*) FROM $g WHERE opened_at > 0) opened, (SELECT COUNT(DISTINCT tree_id) FROM $g) with_gifts" );
-        $rows  = $wpdb->get_results( "SELECT t.*, (SELECT COUNT(*) FROM $g g WHERE g.tree_id = t.id) gifts FROM $t t ORDER BY (t.reports > 0 AND t.status = 'live') DESC, t.id DESC LIMIT 100" );
-        include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/trees.php';
+        return $wpdb->get_row( "SELECT (SELECT COUNT(*) FROM $t) trees, (SELECT COUNT(*) FROM $g) gifts, (SELECT COUNT(*) FROM $g WHERE opened_at > 0) opened, (SELECT COUNT(DISTINCT tree_id) FROM $g) with_gifts, (SELECT COUNT(*) FROM $t WHERE reports > 0 AND status = 'live') reported" );
+    }
+
+    /** Newest 100 trees, reported ones first. */
+    private static function newest() {
+        global $wpdb;
+        $t = self::trees_table();
+        $g = self::gifts_table();
+        return $wpdb->get_results( "SELECT t.*, (SELECT COUNT(*) FROM $g g WHERE g.tree_id = t.id) gifts FROM $t t ORDER BY (t.reports > 0 AND t.status = 'live') DESC, t.id DESC LIMIT 100" );
+    }
+
+    /** hide | show | clear (reports) | erase. False for anything else. */
+    private static function act( $id, $do ) {
+        global $wpdb;
+        if ( $do === 'hide' )      $wpdb->update( self::trees_table(), array( 'status' => 'hidden' ), array( 'id' => $id ) );
+        elseif ( $do === 'show' )  $wpdb->update( self::trees_table(), array( 'status' => 'live', 'reports' => 0 ), array( 'id' => $id ) );
+        elseif ( $do === 'clear' ) $wpdb->update( self::trees_table(), array( 'reports' => 0 ), array( 'id' => $id ) );
+        elseif ( $do === 'erase' ) self::erase( $id );
+        else return false;
+        return true;
+    }
+
+    // ── Studio app ───────────────────────────────────
+
+    /** For the app's Home screen. */
+    public static function app_summary() {
+        $n = self::stats();
+        return array(
+            'enabled' => (bool) self::settings()['enabled'], 'url' => self::url(), 'image' => TWELLER_FLOW_2_PLUGIN_URL . 'public/img/tree-og.jpg',
+            'trees' => (int) ( $n->trees ?? 0 ), 'gifts' => (int) ( $n->gifts ?? 0 ), 'opened' => (int) ( $n->opened ?? 0 ), 'reported' => (int) ( $n->reported ?? 0 ),
+        );
+    }
+
+    public static function app_routes() {
+        $auth = array( 'TwellerFlow2_Photo_Automation', 'verify_api_key' );
+        register_rest_route( self::NS, '/automation/trees', array( 'methods' => 'GET', 'permission_callback' => $auth, 'callback' => function () {
+            // Like the admin screen: no gift contents, messages, emails or keys.
+            $rows = array_map( function ( $r ) {
+                return array(
+                    'id' => (int) $r->id, 'name' => $r->name, 'greeting' => (string) $r->greeting, 'url' => self::url( $r->slug ), 'gifts' => (int) $r->gifts,
+                    'made' => wp_date( 'Y-m-d H:i:s', (int) $r->created_at ), 'reports' => (int) $r->reports, 'live' => $r->status === 'live',
+                );
+            }, (array) self::newest() );
+            return rest_ensure_response( array( 'ok' => true, 'summary' => self::app_summary(), 'emails' => (bool) self::settings()['emails'], 'trees' => $rows ) );
+        } ) );
+        register_rest_route( self::NS, '/automation/trees/settings', array( 'methods' => 'POST', 'permission_callback' => $auth, 'callback' => function ( $q ) {
+            $s = self::settings();
+            foreach ( array( 'enabled', 'emails' ) as $k ) if ( $q->get_param( $k ) !== null ) $s[ $k ] = $q->get_param( $k ) === '1' ? 1 : 0;
+            update_option( self::OPT, $s );
+            return rest_ensure_response( array( 'ok' => true ) );
+        } ) );
+        register_rest_route( self::NS, '/automation/trees/(?P<id>\d+)', array( 'methods' => 'POST', 'permission_callback' => $auth, 'callback' => function ( $q ) {
+            global $wpdb;
+            if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT id FROM ' . self::trees_table() . ' WHERE id = %d', (int) $q['id'] ) ) ) {
+                return new WP_Error( 'not_found', 'That tree is no longer there.', array( 'status' => 404 ) );
+            }
+            if ( ! self::act( (int) $q['id'], (string) $q->get_param( 'do' ) ) ) return new WP_Error( 'bad_action', 'Unknown action.', array( 'status' => 400 ) );
+            return rest_ensure_response( array( 'ok' => true ) );
+        } ) );
     }
 
     private static function back( $msg ) {
@@ -643,15 +706,11 @@ class TwellerFlow2_Trees {
     }
 
     public static function admin_act() {
-        global $wpdb;
         if ( ! current_user_can( 'manage_options' ) ) wp_die( 'Not allowed.' );
         $id = (int) ( $_POST['tree'] ?? 0 );
         check_admin_referer( 'tweller_flow_2_trees_' . $id );
         $do = sanitize_key( $_POST['do'] ?? '' );
-        if ( $do === 'hide' )  $wpdb->update( self::trees_table(), array( 'status' => 'hidden' ), array( 'id' => $id ) );
-        if ( $do === 'show' )  $wpdb->update( self::trees_table(), array( 'status' => 'live', 'reports' => 0 ), array( 'id' => $id ) );
-        if ( $do === 'clear' ) $wpdb->update( self::trees_table(), array( 'reports' => 0 ), array( 'id' => $id ) );
-        if ( $do === 'erase' ) self::erase( $id );
+        self::act( $id, $do );
         self::back( 'done' );
     }
 }

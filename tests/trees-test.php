@@ -97,6 +97,17 @@ http( 'POST', "/trees/{$m['slug']}/mute", array( 'token' => 'bad' ) ); ok( $http
 http( 'POST', "/trees/{$m['slug']}/mute", array( 'token' => $mm[1] ) ); ok( $http_code === 200 && ! $wpdb->get_var( "SELECT email FROM {$wpdb->prefix}tweller_trees WHERE id = $tid" ), 'the stop link erases the address' );
 
 // Pages.
+// Studio app
+$ps = TwellerFlow2_Photo_Automation::get_settings(); $ps['api_key'] = 'k'; foreach ( array( 'tweller_flow_2_automation', 'tweller_flow_2_photo_automation' ) as $o1 ) update_option( $o1, $ps );
+http( 'GET', '/automation/trees' ); ok( in_array( $http_code, array( 401, 403 ), true ), 'the app list needs the studio key', $http_code );
+$app = function ( $m, $p, $b = array() ) { $q = new WP_REST_Request( $m, "/tweller-flow-2/v1/automation/trees$p" ); $q->set_header( 'X-Tweller-Key', 'k' ); foreach ( $b as $k => $v ) $q->set_param( $k, $v ); return rest_do_request( $q ); };
+$al = $app( 'GET', '' )->get_data(); $mine = array_values( array_filter( $al['trees'], fn( $x ) => strpos( $x['url'], $slug ) !== false ) )[0] ?? null;
+ok( $mine && $mine['gifts'] >= 1 && $al['summary']['trees'] > 1, 'the app sees trees and counts', $al );
+ok( ! preg_match( '/TOPSECRET|Eat it slow|example\.test|key_hash|' . $key . '/', json_encode( $al ) ), 'but no messages, emails or keys' );
+$app( 'POST', "/{$mine['id']}", array( 'do' => 'hide' ) ); http( 'GET', "/trees/$slug" ); ok( $http_code === 404, 'the app can hide a tree' );
+$app( 'POST', "/{$mine['id']}", array( 'do' => 'show' ) ); http( 'GET', "/trees/$slug" ); ok( $http_code === 200, 'and show it again' );
+ok( $app( 'POST', "/{$mine['id']}", array( 'do' => 'x' ) )->get_status() === 400 && $app( 'POST', '/999999', array( 'do' => 'hide' ) )->get_status() === 404, 'nonsense is refused' );
+$app( 'POST', '/settings', array( 'emails' => '0' ) ); ok( ! TwellerFlow2_Trees::settings()['emails'] && TwellerFlow2_Trees::settings()['enabled'], 'one switch leaves the other alone' ); $app( 'POST', '/settings', array( 'emails' => '1' ) );
 $h = page( '/send-a-gift/' ); ok( $http_code === 200, '/send-a-gift/ is served' );
 $c = curl_init( home_url( "/tree/$slug/?utm=a" ) ); curl_setopt_array( $c, array( CURLOPT_RETURNTRANSFER => 1, CURLOPT_PROXY => '' ) ); curl_exec( $c );
 ok( curl_getinfo( $c, CURLINFO_HTTP_CODE ) === 301 && curl_getinfo( $c, CURLINFO_REDIRECT_URL ) === home_url( "/send-a-gift/$slug/?utm=a" ), 'old /tree/ links are forwarded', curl_getinfo( $c, CURLINFO_REDIRECT_URL ) );

@@ -517,6 +517,19 @@
             wrap.appendChild(rp);
         }
 
+        // Send a Gift: the public Christmas tree page
+        if (data.trees && data.trees.enabled) {
+            var tc = data.trees;
+            var tr = el('<div class="card"><div class="card__title"><span>Send a Gift</span><button class="link">Manage</button></div>' +
+                '<button class="tree-hero" aria-label="Open Send a Gift"><img src="' + esc(tc.image) + '" alt="" loading="lazy"></button>' +
+                (tc.reported ? '<p class="tree-alert">' + tc.reported + ' reported tree' + (tc.reported === 1 ? '' : 's') + ' to check</p>' : '') +
+                '<p class="tree-count"><strong>' + tc.trees + '</strong> tree' + (tc.trees === 1 ? '' : 's') + ' up, <strong>' + tc.gifts + '</strong> gift' + (tc.gifts === 1 ? '' : 's') + ' wrapped</p>' +
+                '<button class="btn btn--dark btn--sm tree-share">Share the link</button></div>');
+            tr.querySelector('.link').addEventListener('click', function () { push(renderTrees); });
+            tr.querySelector('.tree-hero').addEventListener('click', function () { push(renderTrees); });
+            tr.querySelector('.tree-share').addEventListener('click', function () { sendTreeLink(tc.url); });
+            wrap.appendChild(tr);
+        }
 
         var all = el('<button class="btn btn--ghost">View all clients</button>');
         all.addEventListener('click', function () {
@@ -542,7 +555,8 @@
         if (!url && !gift) { toast('No booking page found on the website yet.', 4500); return; }
 
         var links = ov.booking_links || [];
-        if (!links.length && !gift) { sendBookingLink(url, ''); return; }
+        var tree = ov.trees && ov.trees.enabled ? ov.trees.url : '';
+        if (!links.length && !gift && !tree) { sendBookingLink(url, ''); return; }
 
         var buttons = [];
         if (url) buttons.push({ label: 'All sessions (main booking page)', cls: 'btn--primary', fn: function () { sendBookingLink(url, ''); } });
@@ -550,6 +564,7 @@
             buttons.push({ label: esc(l.name), fn: function () { sendBookingLink(l.url, l.name); } });
         });
         if (gift) buttons.push({ label: '\uD83C\uDF81 Gift cards page', fn: function () { sendGiftLink(gift); } });
+        if (tree) buttons.push({ label: '\uD83C\uDF84 Send a Gift (free, virtual)', fn: function () { sendTreeLink(tree); } });
         buttons.push({ label: 'Cancel' });
         sheet('Share which link?', buttons);
     }
@@ -563,6 +578,10 @@
 
     function sendGiftLink(url) {
         shareLink('Tweller Studios gift cards', 'Give a Tweller Studios photo session as a gift:', url, 'Gift card link');
+    }
+
+    function sendTreeLink(url) {
+        shareLink('Send a Gift', 'Put up your own Christmas tree and let family and friends leave you virtual gifts to open on Christmas morning. It\'s free:', url, 'Send a Gift link');
     }
 
     // The phone's own share menu (WhatsApp, Messages, email…). The installed
@@ -4847,6 +4866,70 @@
     //  SETTINGS
     // ═════════════════════════════════════════════════════════════
 
+    // The public Christmas tree page: numbers, switches and the trees people made.
+    async function renderTrees() {
+        var mine = currentScreen(), title = 'Send a Gift';
+        view.innerHTML = '';
+        view.appendChild(topbar(title));
+        view.appendChild(el('<div class="wrap"><div class="skeleton" style="height:240px;"></div></div>'));
+        var d;
+        try { d = await TwellerApi.fetchTrees(); } catch (e) {
+            if (currentScreen() !== mine) return;
+            view.innerHTML = '';
+            view.appendChild(topbar(title));
+            view.appendChild(el('<div class="wrap"><div class="card"><p class="empty">' + (/HTTP 404/.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.90.0 or later.' : 'Could not load the trees.<br>' + esc(e.message)) + '</p></div></div>'));
+            return;
+        }
+        if (currentScreen() !== mine) return;
+        view.innerHTML = '';
+        var screen = el('<div class="screen"></div>'), wrap = el('<div class="wrap"></div>'), n = d.summary;
+        screen.appendChild(topbar(title));
+        screen.appendChild(wrap);
+        view.appendChild(screen);
+        function again() { if (currentScreen() === mine) renderTrees(); }
+        function failed(e) { toast(e.message, 5000); }
+
+        var top = el('<div class="card"><div class="tree-hero"><img src="' + esc(n.image) + '" alt=""></div>' +
+            '<div class="tree-stats"><span><strong>' + n.trees + '</strong>trees</span><span><strong>' + n.gifts + '</strong>gifts</span><span><strong>' + n.opened + '</strong>opened</span></div>' +
+            '<p class="tree-link">' + esc(n.url.replace(/^https?:\/\//, '')) + '</p>' +
+            '<div class="btn-row"><button class="btn btn--dark">Share the link</button><button class="btn btn--ghost">Open the page</button></div></div>');
+        top.querySelector('.btn--dark').addEventListener('click', function () { sendTreeLink(n.url); });
+        top.querySelector('.btn--ghost').addEventListener('click', function () { openExternal(n.url); });
+        wrap.appendChild(top);
+
+        var list = el('<div class="card"><div class="card__title">Trees people made</div><p class="hint" style="margin-top:0;">What\'s inside each gift is private to the tree\'s owner, so it isn\'t shown here.</p></div>');
+        d.trees.forEach(function (t) {
+            var row = el('<button class="row portal-row"><span class="tree-ico" aria-hidden="true">\uD83C\uDF84</span><span class="row__body"><span class="row__name">' + esc(t.name) + '</span>' +
+                '<span class="row__meta">' + t.gifts + ' gift' + (t.gifts === 1 ? '' : 's') + ' · ' + esc(fmtStamp(t.made)) + '</span>' +
+                (t.reports && t.live ? '<span class="pill pill--red">Reported ' + (t.reports === 1 ? 'once' : t.reports + ' times') + '</span>' : '') +
+                (t.live ? '' : '<span class="pill pill--gray">Hidden</span>') + '</span><span class="row__chev">' + ICONS.chev + '</span></button>');
+            function act(what, done) { TwellerApi.treePost(t.id, { do: what }).then(function () { toast(done); again(); }).catch(failed); }
+            row.addEventListener('click', function () {
+                var b = [];
+                if (t.live) b.push({ label: 'Open this tree', cls: 'btn--dark', fn: function () { openExternal(t.url); } });
+                if (t.live && t.reports) b.push({ label: 'It\'s fine, clear the reports', fn: function () { act('clear', 'Reports cleared.'); } });
+                b.push(t.live ? { label: 'Hide it', fn: function () { act('hide', 'Hidden. Nobody can open it now.'); } } : { label: 'Show it again', cls: 'btn--dark', fn: function () { act('show', 'It\'s back up.'); } });
+                b.push({ label: 'Delete', cls: 'btn--danger', fn: function () { if (confirm('Delete "' + t.name + '" and all its gifts for good?')) act('erase', 'Deleted.'); } });
+                b.push({ label: 'Cancel' });
+                sheet(t.name, b);
+            });
+            list.appendChild(row);
+        });
+        if (!d.trees.length) list.appendChild(el('<p class="empty">No trees yet. Share the link to get the first one up.</p>'));
+        wrap.appendChild(list);
+
+        var set = el('<div class="card"><div class="card__title">Settings</div>' +
+            '<label class="tree-switch"><span>Open to the public</span><input type="checkbox" role="switch" name="enabled"' + (n.enabled ? ' checked' : '') + '></label>' +
+            '<label class="tree-switch"><span>Email people when gifts arrive</span><input type="checkbox" role="switch" name="emails"' + (d.emails ? ' checked' : '') + '></label></div>');
+        set.addEventListener('change', function (e) {
+            var box = e.target, f = {};
+            if (box.name === 'enabled' && !box.checked && !confirm('Close the page? Nobody can open their tree or gifts until you switch it back on.')) { box.checked = true; return; }
+            f[box.name] = box.checked ? 1 : 0;
+            TwellerApi.treePost('settings', f).then(function () { toast('Saved.'); refreshOverviewQuietly(); }).catch(function (err) { box.checked = !box.checked; failed(err); });
+        });
+        wrap.appendChild(set);
+    }
+
     // Who can sign in to the social media portal, which albums they see, and
     // what they have downloaded.
     async function renderPortal() {
@@ -4997,6 +5080,10 @@
         var sp = el('<div class="card"><div class="card__title">Social media portal</div><p class="hint" style="margin-top:0;">A private sign-in where your social media person sees the albums that are OK to post and downloads photos.</p><button class="btn btn--dark">Open</button></div>');
         sp.querySelector('button').addEventListener('click', function () { push(renderPortal); });
         wrap.appendChild(sp);
+
+        var tg = el('<div class="card"><div class="card__title">Send a Gift</div><p class="hint" style="margin-top:0;">The free Christmas tree page: share it, see the trees people made, or switch it off.</p><button class="btn btn--dark">Open</button></div>');
+        tg.querySelector('button').addEventListener('click', function () { push(renderTrees); });
+        wrap.appendChild(tg);
 
         wrap.appendChild(el(
             '<div class="card"><div class="card__title">The flow</div><p class="hint" style="margin:0;">' +

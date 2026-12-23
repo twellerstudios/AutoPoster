@@ -461,6 +461,8 @@ var TwellerApi = (function () {
 
     // ── White background set ─────────────────────────────────────
 
+    function fetchTrees() { return getJson(base() + '/automation/trees?' + keyParam()); }
+    function treePost(path, fields) { return postForm(base() + '/automation/trees/' + path, fields); }
     function portalUrl(path) { return base() + '/automation/social-portal' + path; }
     function fetchPortal() { return getJson(portalUrl('') + '?' + keyParam()); }
     function portalPost(path, fields) { return postForm(portalUrl(path), fields || {}); }
@@ -559,6 +561,8 @@ var TwellerApi = (function () {
         fetchOverview: fetchOverview,
         cachedOverview: cachedOverview,
         advanceStage: advanceStage,
+        fetchTrees: fetchTrees,
+        treePost: treePost,
         fetchPortal: fetchPortal,
         portalPost: portalPost,
         updateSession: updateSession,

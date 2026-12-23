@@ -486,7 +486,8 @@
 
         // Ready to post — recent galleries the client lets us share
         if ((data.social_ready || []).length) {
-            var rp = el('<div class="card"><div class="card__title">Ready to post</div></div>');
+            var rp = el('<div class="card"><div class="card__title"><span>Ready to post</span><button class="link">Social portal</button></div></div>');
+            rp.querySelector('button').addEventListener('click', function () { push(renderPortal); });
             rp.classList.add('card--bleed');
             var reel = el('<div class="post-strip"></div>');
             data.social_ready.forEach(function (g) {
@@ -4820,6 +4821,116 @@
     //  SETTINGS
     // ═════════════════════════════════════════════════════════════
 
+    // Who can sign in to the social media portal, which albums they see, and
+    // what they have downloaded.
+    async function renderPortal() {
+        var mine = currentScreen(), title = 'Social media portal';
+        view.innerHTML = '';
+        view.appendChild(topbar(title));
+        view.appendChild(el('<div class="wrap"><div class="skeleton" style="height:240px;"></div></div>'));
+        var d;
+        try { d = await TwellerApi.fetchPortal(); } catch (e) {
+            if (currentScreen() !== mine) return;
+            view.innerHTML = '';
+            view.appendChild(topbar(title));
+            view.appendChild(el('<div class="wrap"><div class="card"><p class="empty">' + (/HTTP 404/.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.86.0 or later.' : 'Could not load the portal.<br>' + esc(e.message)) + '</p></div></div>'));
+            return;
+        }
+        if (currentScreen() !== mine) return;
+        view.innerHTML = '';
+        var screen = el('<div class="screen"></div>'), wrap = el('<div class="wrap"></div>');
+        screen.appendChild(topbar(title));
+        screen.appendChild(wrap);
+        view.appendChild(screen);
+        function again() { if (currentScreen() === mine) renderPortal(); }
+        function failed(e) { toast(e.message, 5000); }
+
+        function linkSheet(r) {
+            var text = 'Hi ' + r.name + ', here is your link to the Tweller Studios social media portal. Choose your password and you can start picking photos: ' + r.link;
+            sheet((r.emailed ? 'Link emailed to ' : 'Email failed. Send the link to ') + r.name, [
+                { label: WA_ICON + 'Send on WhatsApp', cls: 'btn--wa', fn: function () { openExternal('https://wa.me/?text=' + encodeURIComponent(text)); } },
+                { label: 'Copy link', fn: function () { copyText(r.link, 'Link copied. It works for 7 days.'); } },
+                { label: 'Done' }
+            ]);
+        }
+
+        // People
+        var pc = el('<div class="card"><div class="card__title">Who can sign in</div></div>');
+        d.people.forEach(function (p) {
+            var row = el('<button class="row portal-row"><span class="avatar avatar--sm">' + esc(initials(p.name)) + '</span><span class="row__body"><span class="row__name">' + esc(p.name) + '</span>' +
+                '<span class="row__meta">' + esc(p.email) + '<br>' + (p.seen ? 'Last visit ' + esc(fmtStamp(p.seen)) : (p.joined ? 'Joined' : 'Has not signed in yet')) + '</span></span><span class="row__chev">' + ICONS.chev + '</span></button>');
+            row.addEventListener('click', function () {
+                sheet(p.name, [
+                    { label: p.joined ? 'Send a new password link' : 'Send the link again', cls: 'btn--dark', fn: function () {
+                        TwellerApi.portalPost('/people/' + p.id + '/invite').then(linkSheet).catch(failed);
+                    } },
+                    { label: 'Remove from the portal', cls: 'btn--danger', fn: function () {
+                        if (!confirm('Remove ' + p.name + ' from the portal? They are signed out straight away.')) return;
+                        TwellerApi.portalPost('/people/' + p.id + '/remove').then(function () { toast(p.name + ' removed.'); again(); }).catch(failed);
+                    } },
+                    { label: 'Cancel' }
+                ]);
+            });
+            pc.appendChild(row);
+        });
+        var add = el('<form class="portal-add"><div class="field"><label for="pp-name">Name</label><input type="text" id="pp-name" required></div>' +
+            '<div class="field"><label for="pp-email">Email</label><input type="email" id="pp-email" required></div>' +
+            '<button class="btn">Add and send their link</button><p class="hint">They get an email to choose their own password. You can send the link on WhatsApp too.</p></form>');
+        add.addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var b = add.querySelector('button');
+            b.disabled = true;
+            try {
+                var r = await TwellerApi.portalPost('/people', { name: add.querySelector('#pp-name').value.trim(), email: add.querySelector('#pp-email').value.trim() });
+                again();
+                linkSheet(r);
+            } catch (err) { failed(err); b.disabled = false; }
+        });
+        if (d.people.length) {
+            var more = el('<button class="btn btn--ghost btn--sm portal-more">＋ Add someone</button>');
+            more.addEventListener('click', function () { more.replaceWith(add); add.querySelector('input').focus(); });
+            pc.appendChild(more);
+        } else pc.appendChild(add);
+        wrap.appendChild(pc);
+
+        // Albums
+        var ac = el('<div class="card"><div class="card__title">Albums they can see</div><p class="hint" style="margin-top:0;">Delivered albums that are OK to post show automatically. Clients who asked for privacy are never listed.</p></div>');
+        var hidden = d.albums.filter(function (a) { return !a.asked && !a.shown; }).length;
+        if (hidden) {
+            var old = el('<div class="portal-old"><p>' + hidden + ' older album' + (hidden === 1 ? ' is' : 's are') + ' hidden because the client was never asked about posting. Switch on the ones you know are fine.</p><button class="btn btn--ghost btn--sm">Show all of them</button></div>');
+            old.querySelector('button').addEventListener('click', function () {
+                if (!confirm('Show every older album, including clients who were never asked?')) return;
+                TwellerApi.portalPost('/albums', { not_asked: 1, shown: 1 }).then(again).catch(failed);
+            });
+            ac.appendChild(old);
+        }
+        d.albums.forEach(function (a) {
+            var row = el('<label class="portal-album"><span class="portal-album__pic"></span><span class="row__body"><span class="row__name">' + esc(a.client_name) + '</span><span class="row__meta">' +
+                esc([a.type, a.session_date ? fmtDateShort(a.session_date) : ''].filter(Boolean).join(' · ')) + '<br>' + esc((a.asked ? '' : 'Never asked · ') + (a.remaining === null ? 'Post as many as they like' : a.remaining + ' left to post')) +
+                '</span></span><input type="checkbox" role="switch"' + (a.shown ? ' checked' : '') + '></label>');
+            Faces.fill(row.querySelector('.portal-album__pic'), a.photos, a.focus);
+            row.querySelector('input').addEventListener('change', function () {
+                var box = this;
+                TwellerApi.portalPost('/albums', { id: a.id, shown: box.checked ? 1 : 0 }).catch(function (e) { box.checked = !box.checked; failed(e); });
+            });
+            ac.appendChild(row);
+        });
+        if (!d.albums.length) ac.appendChild(el('<p class="empty">No delivered albums yet.</p>'));
+        wrap.appendChild(ac);
+
+        // Downloads
+        var lc = el('<div class="card"><div class="card__title">Downloads</div></div>');
+        d.log.forEach(function (l) {
+            lc.appendChild(el('<p class="portal-log"><strong>' + esc(l.who) + '</strong> took ' + l.count + ' photo' + (l.count === 1 ? '' : 's') + ' from ' + esc(l.client_name) + '<br><span class="hint">' + esc(fmtStamp(l.at)) + '</span></p>'));
+        });
+        if (!d.log.length) lc.appendChild(el('<p class="empty">Nothing downloaded yet.</p>'));
+        wrap.appendChild(lc);
+
+        var open = el('<button class="btn btn--ghost">See the portal\'s sign-in page</button>');
+        open.addEventListener('click', function () { openExternal(d.url); });
+        wrap.appendChild(open);
+    }
+
     function renderSettings() {
         view.innerHTML = '';
         var screen = el(
@@ -4853,6 +4964,10 @@
         var wa = el('<div class="card"><div class="card__title">WhatsApp</div><p class="hint" style="margin-top:0;">Your intro and the messages you can tap to send from a client\'s screen.</p><button class="btn btn--wa">' + WA_ICON + 'Edit my messages</button></div>');
         wa.querySelector('button').addEventListener('click', function () { push(renderWhatsAppSettings); });
         wrap.appendChild(wa);
+
+        var sp = el('<div class="card"><div class="card__title">Social media portal</div><p class="hint" style="margin-top:0;">A private sign-in where your social media person sees the albums that are OK to post and downloads photos.</p><button class="btn btn--dark">Open</button></div>');
+        sp.querySelector('button').addEventListener('click', function () { push(renderPortal); });
+        wrap.appendChild(sp);
 
         wrap.appendChild(el(
             '<div class="card"><div class="card__title">The flow</div><p class="hint" style="margin:0;">' +

@@ -461,6 +461,10 @@ var TwellerApi = (function () {
 
     // ── White background set ─────────────────────────────────────
 
+    function portalUrl(path) { return base() + '/automation/social-portal' + path; }
+    function fetchPortal() { return getJson(portalUrl('') + '?' + keyParam()); }
+    function portalPost(path, fields) { return postForm(portalUrl(path), fields || {}); }
+
     function originalsUrl(code, path) { return base() + '/originals/' + encodeURIComponent(code) + '/' + path; }
     function fetchOriginals(code) { return getJson(originalsUrl(code, 'studio') + '?' + keyParam()); }
     function setOriginalsOrder(code, ref, action) { return postForm(originalsUrl(code, 'order-status'), { ref: ref, action: action }); }
@@ -555,6 +559,8 @@ var TwellerApi = (function () {
         fetchOverview: fetchOverview,
         cachedOverview: cachedOverview,
         advanceStage: advanceStage,
+        fetchPortal: fetchPortal,
+        portalPost: portalPost,
         updateSession: updateSession,
         rescheduleSession: rescheduleSession,
         cancelSession: cancelSession,

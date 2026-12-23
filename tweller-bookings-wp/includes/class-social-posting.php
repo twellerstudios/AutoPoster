@@ -16,6 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) exit;
 class TwellerFlow2_Social_Posting {
 
     const LIMITED_MAX = 5;
+    const OPT_LOG     = 'tweller_social_portal_log';
     const OPT_POSTED  = 'tweller_social_posted_'; // + session id => [photo_id => time]
 
     public static function init() {
@@ -83,6 +84,41 @@ class TwellerFlow2_Social_Posting {
             return new WP_Error( 'no_photos', 'No photos given.', array( 'status' => 400 ) );
         }
 
+        $done = self::claim( $session, $ids );
+        if ( is_wp_error( $done ) ) return $done;
+
+        return rest_ensure_response( array( 'ok' => true, 'social' => self::info( $session ) ) );
+    }
+
+    /**
+     * Count photos as posted, within the client's limit. The app and the social
+     * portal both come through here, one at a time, so together they cannot go
+     * over it. Photos already counted are free.
+     *
+     * @param string $who Name for the download log (portal downloads only).
+     * @return true|WP_Error
+     */
+    public static function claim( $session, $ids, $who = '' ) {
+        global $wpdb;
+        $lock = 'tweller_post_' . md5( DB_NAME . $wpdb->prefix );
+        if ( ! $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 10)', $lock ) ) ) {
+            return new WP_Error( 'busy', 'The website is busy. Try again in a moment.', array( 'status' => 503 ) );
+        }
+        // Read what another request may just have written, not this one's copy.
+        wp_cache_delete( self::OPT_POSTED . (int) $session->id, 'options' );
+        wp_cache_delete( 'notoptions', 'options' );
+        wp_cache_delete( self::OPT_LOG, 'options' );
+        $r = self::claim_locked( $session, $ids, $who );
+        $wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+        return $r;
+    }
+
+    private static function claim_locked( $session, $ids, $who ) {
+        global $wpdb;
+        $ours = array_map( 'intval', $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}tweller_gallery_photos WHERE session_id = %d", $session->id ) ) );
+        if ( ! $ids || array_diff( $ids, $ours ) ) {
+            return new WP_Error( 'no_photos', 'Those photos are not in this album.', array( 'status' => 400 ) );
+        }
         $info   = self::info( $session );
         $posted = self::posted( $session->id );
         $new    = array_values( array_diff( $ids, array_keys( $posted ) ) );
@@ -93,11 +129,16 @@ class TwellerFlow2_Social_Posting {
         if ( $info['limit'] !== null && count( $new ) > $info['remaining'] ) {
             return new WP_Error( 'over_limit', sprintf( 'This client allows %d posted photos; %d already used.', $info['limit'], count( $posted ) ), array( 'status' => 403 ) );
         }
+        if ( ! $new ) return true;
 
         foreach ( $new as $id ) $posted[ $id ] = time();
         update_option( self::OPT_POSTED . (int) $session->id, $posted, false );
-
-        return rest_ensure_response( array( 'ok' => true, 'social' => self::info( $session ) ) );
+        if ( $who !== '' ) {
+            $log   = (array) get_option( self::OPT_LOG, array() );
+            $log[] = array( 'who' => $who, 'session' => (int) $session->id, 'ids' => $new, 'at' => current_time( 'mysql' ) );
+            update_option( self::OPT_LOG, array_slice( $log, -300 ), false );
+        }
+        return true;
     }
 
     /**

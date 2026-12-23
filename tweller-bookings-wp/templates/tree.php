@@ -4,7 +4,7 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  * The 3D Christmas tree page (see TwellerFlow2_Trees::route). A page of its
  * own, without the theme: the scene fills the phone.
  *
- * @var string      $slug '' on /tree/
+ * @var string      $slug '' on /send-a-gift/
  * @var object|null $tree
  */
 $base    = TWELLER_FLOW_2_PLUGIN_URL . 'public/';

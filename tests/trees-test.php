@@ -1,6 +1,6 @@
 <?php
 /**
- * Christmas trees (/tree/), end to end over HTTP on a real WordPress.
+ * Christmas trees (/send-a-gift/), end to end over HTTP on a real WordPress.
  * Use a throwaway site only: it creates trees and changes settings.
  *   WP_LOAD=/path/wp-load.php php tests/trees-test.php
  */
@@ -97,9 +97,11 @@ http( 'POST', "/trees/{$m['slug']}/mute", array( 'token' => 'bad' ) ); ok( $http
 http( 'POST', "/trees/{$m['slug']}/mute", array( 'token' => $mm[1] ) ); ok( $http_code === 200 && ! $wpdb->get_var( "SELECT email FROM {$wpdb->prefix}tweller_trees WHERE id = $tid" ), 'the stop link erases the address' );
 
 // Pages.
-$h = page( '/tree/' ); ok( $http_code === 200, '/tree/ is served' );
-$h = page( "/tree/$slug/" ); ok( $http_code === 200 && strpos( $h, $key ) === false, 'a tree page is served' );
-page( '/tree/nobody-here/' ); ok( $http_code === 404, 'an unknown tree is a 404' );
+$h = page( '/send-a-gift/' ); ok( $http_code === 200, '/send-a-gift/ is served' );
+$c = curl_init( home_url( "/tree/$slug/?utm=a" ) ); curl_setopt_array( $c, array( CURLOPT_RETURNTRANSFER => 1, CURLOPT_PROXY => '' ) ); curl_exec( $c );
+ok( curl_getinfo( $c, CURLINFO_HTTP_CODE ) === 301 && curl_getinfo( $c, CURLINFO_REDIRECT_URL ) === home_url( "/send-a-gift/$slug/?utm=a" ), 'old /tree/ links are forwarded', curl_getinfo( $c, CURLINFO_REDIRECT_URL ) );
+$h = page( "/send-a-gift/$slug/" ); ok( $http_code === 200 && strpos( $h, $key ) === false, 'a tree page is served' );
+page( '/send-a-gift/nobody-here/' ); ok( $http_code === 404, 'an unknown tree is a 404' );
 page( '/treehouse/' ); ok( strpos( page( '/treehouse/' ), 'data-tree-app' ) === false, 'other addresses are left alone' );
 $admin = file_get_contents( TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/trees.php' ); ok( strpos( $admin, 'message' ) === false, 'the admin screen does not show private messages' );
 
@@ -114,7 +116,7 @@ forget_limits();
 for ( $i = 0, $slow = 0; $i < 32; $i++ ) { http( 'POST', '/trees', array( 'name' => "T$i" ) ); if ( $http_code === 429 ) $slow++; }
 ok( $slow === 2, 'mass tree-making is slowed', $slow ); forget_limits();
 http( 'DELETE', "/trees/$slug", null, $key ); ok( ! $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}tweller_tree_gifts WHERE uid = '$gid'" ), 'deleting a tree erases its gifts' );
-update_option( TwellerFlow2_Trees::OPT, array( 'enabled' => 0 ) ); page( '/tree/' ); ok( $http_code === 404, 'switched off: no page' ); http( 'POST', '/trees', array( 'name' => 'X' ) ); ok( $http_code === 403, 'switched off: no new trees' );
+update_option( TwellerFlow2_Trees::OPT, array( 'enabled' => 0 ) ); page( '/send-a-gift/' ); ok( $http_code === 404, 'switched off: no page' ); http( 'POST', '/trees', array( 'name' => 'X' ) ); ok( $http_code === 403, 'switched off: no new trees' );
 delete_option( TwellerFlow2_Trees::OPT );
 echo $fail ? "\n$fail FAILED\n" : "\nall passed\n";
 exit( $fail ? 1 : 0 );

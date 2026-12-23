@@ -2,13 +2,14 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 /**
- * Under the Tree — /tree/
+ * Under the Tree — /send-a-gift/
  *
  * A free, public page: anyone (not only clients) makes a 3D Christmas tree,
  * shares its link, and friends wrap virtual gifts and leave them under it.
  *
- *   /tree/          make a tree
- *   /tree/{slug}    someone's tree
+ *   /send-a-gift/          make a tree
+ *   /send-a-gift/{slug}    someone's tree
+ *   /tree/...              the first address, forwarded
  *
  * There are no accounts. Making a tree returns a secret key, kept in the
  * maker's browser and in their private link after the "#" (so it never
@@ -24,7 +25,8 @@ class TwellerFlow2_Trees {
     const OPT        = 'tweller_flow_2_trees';
     const DB_OPT     = 'tweller_flow_2_trees_db';
     const DB_VER     = '1';
-    const BASE       = 'tree';
+    const BASE       = 'send-a-gift';
+    const OLD_BASE   = 'tree';
     const NS         = 'tweller-flow-2/v1';
     const PAGE       = 'tweller-flow-2-trees';
     const MAX_GIFTS  = 150;
@@ -551,26 +553,32 @@ class TwellerFlow2_Trees {
 
     // ── Page ─────────────────────────────────────────
 
-    /** Serve /tree/ and /tree/{slug}/ without rewrite rules, so no link depends on a permalink flush. */
+    /** Serve /send-a-gift/ and /send-a-gift/{slug}/ without rewrite rules, so no link depends on a permalink flush. */
     public static function route( $wp ) {
         if ( empty( self::settings()['enabled'] ) || is_admin() ) return;
         $path = trim( (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH ), '/' );
         $home = trim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
         if ( $home !== '' && strpos( $path . '/', $home . '/' ) === 0 ) $path = trim( substr( $path, strlen( $home ) ), '/' );
         $slug = null;
+        $old  = false;
         if ( isset( $_GET['tweller_tree'] ) && is_string( $_GET['tweller_tree'] ) ) {
             $slug = sanitize_key( wp_unslash( $_GET['tweller_tree'] ) );
             if ( $slug === 'new' ) $slug = '';
-        } elseif ( preg_match( '~^' . self::BASE . '(?:/([A-Za-z0-9-]+))?$~i', $path, $m ) ) {
-            $slug = strtolower( $m[1] ?? '' );
+        } elseif ( preg_match( '~^(' . self::BASE . '|' . self::OLD_BASE . ')(?:/([A-Za-z0-9-]+))?$~i', $path, $m ) ) {
+            $slug = strtolower( $m[2] ?? '' );
+            $old  = strtolower( $m[1] ) === self::OLD_BASE;
         }
         if ( $slug === null ) return;
 
         // One address only. A tree's key is kept by the browser per host, so www and non-www must not differ.
         $host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
         $here = strtolower( (string) preg_replace( '/:\d+$/', '', (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ) );
-        if ( $here !== '' && $here !== $host && in_array( $here, array( 'www.' . $host, preg_replace( '/^www\./', '', $host ) ), true ) ) {
-            wp_redirect( self::url( $slug ), 301 );
+        // Browsers carry the "#key" across a redirect by themselves.
+        if ( $old || ( $here !== '' && $here !== $host && in_array( $here, array( 'www.' . $host, preg_replace( '/^www\./', '', $host ) ), true ) ) ) {
+            $query = (string) ( $_SERVER['QUERY_STRING'] ?? '' );
+            $to    = self::url( $slug );
+            if ( $query !== '' && ! isset( $_GET['tweller_tree'] ) ) $to .= ( strpos( $to, '?' ) === false ? '?' : '&' ) . $query;
+            wp_redirect( $to, 301 );
             exit;
         }
 

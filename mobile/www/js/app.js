@@ -353,6 +353,12 @@
         qa.querySelector('#qa-share').addEventListener('click', shareBookingLink);
         wrap.appendChild(qa);
 
+        // The app is newer than the website: say so, rather than hide things
+        if (!isStale && !data.originals) {
+            wrap.appendChild(el('<div class="card card--warn"><div class="card__title">Update your website plugin</div>' +
+                '<p class="hint">Your website has an older Tweller Bookings plugin. Albums, rescheduling and white background sets need version 3.84.0 or later. In WordPress: Plugins › Add New › Upload.</p></div>'));
+        }
+
         // Waiting for a new date — stays here until one is set
         var waiting = data.reschedules || [];
         var receipts = (data.originals || []).filter(function (o) { return o.verifying; }).length;
@@ -1164,7 +1170,20 @@
         if (resched.pending) wrap.appendChild(buildScheduleCard(s, code, resched));
 
         // Their photos first, with the uploads right under them
-        if (d.gallery && d.gallery.photo_count > 0 && d.gallery.preview) wrap.appendChild(buildGalleryPeek(d, code));
+        if (d.gallery && d.gallery.photo_count > 0) {
+            if ((d.gallery.preview || []).length) {
+                wrap.appendChild(buildGalleryPeek(d, code));
+            } else {
+                // A website on an older plugin sends no pictures with the client,
+                // so take them from the gallery itself.
+                var spot = el('<div><div class="skeleton" style="height:260px;"></div></div>');
+                wrap.appendChild(spot);
+                TwellerApi.fetchGallery(code).catch(function () { return { photos: [] }; }).then(function (g) {
+                    d.gallery.preview = (g.photos || []).slice(0, 5).map(function (p) { return { id: p.id, thumb: p.thumb_url || p.url }; });
+                    spot.replaceWith(buildGalleryPeek(d, code));
+                });
+            }
+        }
 
         // Primary actions
         var actions = el(
@@ -2138,7 +2157,7 @@
         try { o = await TwellerApi.fetchOriginals(code); } catch (e) {
             if (!screen.isConnected) return;
             wrap.innerHTML = '';
-            wrap.appendChild(el('<div class="card"><p class="empty">Could not load this set.<br>' + esc(e.message) + '</p></div>'));
+            wrap.appendChild(el('<div class="card"><p class="empty">Could not load this set.<br>' + esc(/No route|HTTP 404/i.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.84.0 or later.' : e.message) + '</p></div>'));
             var again = el('<button class="btn btn--ghost">Try again</button>');
             again.addEventListener('click', function () { renderOriginals(d); });
             wrap.appendChild(again);

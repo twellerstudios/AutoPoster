@@ -1,5 +1,5 @@
 {
-  "items": ["teddy","scarf","blackcake","sorrel","pastelle","cuatro","maracas","camera","frame","star","ring","book","car","mug","plane","heart"],
+  "items": ["teddy","scarf","blackcake","sorrel","pastelle","cuatro","maracas","camera","frame","star","ring","book","car","mug","plane","heart","custom"],
   "shape": ["cube","flat","tall","long","round"],
   "pattern": ["plain","stripe","candy","dots","check","stars","trees","snow","holly","hibiscus"],
   "finish": ["matte","satin","foil","kraft"],

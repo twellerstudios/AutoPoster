@@ -1,4 +1,4 @@
-# Under the Tree: the 3D page source
+# It's the Thought That Counts: the 3D page source
 
 The public Christmas tree page (`/send-a-gift/`) in the Tweller Bookings WP plugin.
 This folder is the source; the plugin ships only the built file.

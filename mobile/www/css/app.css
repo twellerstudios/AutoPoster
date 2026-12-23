@@ -977,6 +977,18 @@ a { color: var(--gold-deep); text-decoration: none; }
 .tree-alert { margin: 12px 0 0; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--red-soft); color: var(--red); font-size: 13.5px; font-weight: 600; }
 .tree-stats { display: grid; grid-template-columns: repeat(3, 1fr); margin: 14px 0 4px; text-align: center; font-size: 13px; color: var(--ink-3); }
 .tree-stats strong { display: block; font-size: 22px; color: var(--ink); }
+#view .tree-stats span { padding: 6px 4px; }
+.tree-chart { margin-top: 16px; }
+.tree-chart p { display: flex; justify-content: space-between; margin: 0 0 8px; font-size: 13.5px; color: var(--ink-2); }
+.tree-chart p strong { color: var(--ink); }
+.tree-plot { display: flex; align-items: flex-end; height: 90px; border-bottom: 1px solid var(--line); }
+.tree-plot button { flex: 1; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: none; display: flex; align-items: flex-end; }
+.tree-plot i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: #257de0; }
+.tree-plot .on { background: rgba(37, 125, 224, .12); }
+.tree-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--ink-3); }
+.tree-top { margin: 14px 0 0; font-size: 13.5px; color: var(--ink-2); }
+.tree-info { margin: 0 0 14px; font-size: 14.5px; color: var(--ink-2); }
+.tree-info p { margin: 0 0 5px; overflow-wrap: anywhere; }
 .tree-link { margin: 10px 0 12px; text-align: center; font-size: 14px; font-weight: 600; color: var(--ink-2); overflow-wrap: anywhere; }
 .tree-ico { flex: 0 0 40px; font-size: 26px; text-align: center; }
 .portal-row .pill { display: inline-block; margin-top: 5px; }

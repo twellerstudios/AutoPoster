@@ -15,6 +15,7 @@ const FX = {
   paper: (c) => noise(c, 0.16, 2600 + Math.random() * 2400, 0.8, 0.07),
   tear: (c) => { for (let i = 0; i < 4; i++) setTimeout(() => ac() && noise(c, 0.2, 3200 + i * 500, 0.5, 0.12, 'bandpass', 0.6), i * 90); },
   ribbon: (c) => noise(c, 0.4, 900, 2.5, 0.08, 'bandpass', 4),
+  tape: (c) => { noise(c, 0.2, 2400, 1.4, 0.16, 'bandpass', 2.4); setTimeout(() => ac() && noise(c, 0.04, 3400, 2, 0.2), 190); },
   bow: (c) => { noise(c, 0.12, 1800, 1, 0.07); bell(c, 1318, 0.05, 0.03); },
   thud: (c) => { tone(c, 92, 0, 0.22, 0.22); noise(c, 0.1, 420, 0.7, 0.06, 'lowpass'); },
   chime: (c) => [784, 988, 1175, 1568].forEach((f, i) => bell(c, f, i * 0.09)),

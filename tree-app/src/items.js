@@ -74,11 +74,26 @@ const BUILD = {
   heart(a) { const s = new THREE.Shape(); s.moveTo(0, -0.36); s.bezierCurveTo(-0.5, -0.02, -0.42, 0.38, -0.17, 0.36); s.bezierCurveTo(-0.06, 0.35, 0, 0.27, 0, 0.2); s.bezierCurveTo(0, 0.27, 0.06, 0.35, 0.17, 0.36); s.bezierCurveTo(0.42, 0.38, 0.5, -0.02, 0, -0.36); a(puff(s, 0.12, 0.09), mat('#c0222c', 0.95)); for (let i = 0; i < 7; i++) a(box(0.03, 0.007, 0.007), mat('#f7efdc', 1), -0.12 + i * 0.04, 0.03, 0.155); },
 };
 
+/** Their own idea: a print with their picture, or a card with their words. */
+function customItem(a, { title = '', img = null }) {
+  const W = 560, pad = 34, ratio = img ? Math.max(0.72, Math.min(1.4, img.height / img.width)) : 0, ph = Math.round((W - pad * 2) * ratio), H = img ? ph + pad * 2 + (title ? 104 : 0) : 400;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const c = cv.getContext('2d'); c.fillStyle = '#fbf5e6'; c.fillRect(0, 0, W, H);
+  if (img) { const w = W - pad * 2, k = Math.max(w / img.width, ph / img.height), sw = w / k, sh = ph / k; c.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, pad, pad, w, ph); }
+  else { c.strokeStyle = '#a01d26'; c.lineWidth = 8; c.strokeRect(26, 26, W - 52, H - 52); c.lineWidth = 2; c.strokeRect(40, 40, W - 80, H - 80); }
+  c.fillStyle = '#17352a'; c.textAlign = 'center'; c.textBaseline = 'middle'; const font = (px) => { c.font = `italic 500 ${px}px "TreeItalic", Georgia, serif`; };
+  const words = title.split(' '), max = W - (img ? 70 : 130), maxLines = img ? 2 : 4; let px = img ? 58 : 88, lines;
+  for (; px > 20; px -= 3) { font(px); lines = []; let l = ''; words.forEach((w) => { const t = l ? l + ' ' + w : w; if (c.measureText(t).width > max && l) { lines.push(l); l = w; } else l = t; }); lines.push(l); if (lines.length <= maxLines && lines.length * px <= (img ? 96 : 280) && lines.every((q) => c.measureText(q).width <= max)) break; }
+  const mid = img ? H - 34 - 52 : H / 2; lines.forEach((l, i) => c.fillText(l, W / 2, mid + (i - (lines.length - 1) / 2) * px));
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const h = Math.min(1, 0.86 * (H / W)), w = h * (W / H), face = new THREE.MeshStandardMaterial({ map: t, roughness: 0.55 }), edge = mat('#efe5cf', 0.9);
+  const o = a(box(w, h, 0.03), [edge, edge, edge, edge, face, face], 0, 0.02, 0); o.rotation.x = -0.06;
+}
+
 /** The outer group is for placing; the inner one keeps the model's own tilt. */
 export function makeItem(key) {
   const outer = new THREE.Group(), group = new THREE.Group();
   const a = (geo, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); group.add(o); return o; };
-  a.group = group; (BUILD[key] || BUILD.star)(a);
+  a.group = group; if (key && typeof key === 'object') customItem(a, key); else (BUILD[key] || BUILD.star)(a);
   group.traverse((o) => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
   group.position.y = 0.45; const spin = new THREE.Group(); spin.add(group); outer.add(spin); outer.userData.spin = spin;
   return outer;

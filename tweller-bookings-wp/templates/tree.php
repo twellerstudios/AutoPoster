@@ -11,8 +11,8 @@ $base    = TWELLER_FLOW_2_PLUGIN_URL . 'public/';
 $ver     = rawurlencode( TWELLER_FLOW_2_VERSION );
 $missing = $slug !== '' && ! $tree;
 $owner   = $tree ? $tree->name : '';
-$title   = $tree ? $owner . ( preg_match( '/s$/iu', $owner ) ? "'" : "'s" ) . ' Christmas tree' : 'Under the Tree: put up a tree, get gifts from your people';
-$desc    = $tree ? "Wrap a gift for $owner and leave it under the tree." : 'Make a 3D Christmas tree, share the link, and let family and friends wrap you gifts. Free, no account.';
+$title   = $tree ? $owner . ( preg_match( '/s$/iu', $owner ) ? "'" : "'s" ) . ' Christmas tree' : "It's the Thought That Counts: send a gift, or get some of your own";
+$desc    = $tree ? "It's the thought that counts. Wrap a gift for $owner and leave it under the tree." : 'Put up a Christmas tree, share the link, and let family and friends wrap you virtual gifts. Free, no account.';
 $cta     = TwellerFlow2_Trees::cta();
 $config  = array(
     'rest'    => untrailingslashit( rest_url( TwellerFlow2_Trees::NS ) ),
@@ -20,6 +20,8 @@ $config  = array(
     'slug'    => $tree ? $tree->slug : '',
     'missing' => $missing,
     'emails'  => ! empty( TwellerFlow2_Trees::settings()['emails'] ),
+    'needEmail' => ! empty( TwellerFlow2_Trees::settings()['need_email'] ),
+    'photos'  => TwellerFlow2_Trees::photos_on(),
     'cta'     => $cta,
     'studio'  => home_url( '/' ),
 );

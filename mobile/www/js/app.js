@@ -581,7 +581,7 @@
     }
 
     function sendTreeLink(url) {
-        shareLink('Send a Gift', 'Put up your own Christmas tree and let family and friends leave you virtual gifts to open on Christmas morning. It\'s free:', url, 'Send a Gift link');
+        shareLink('Send a Gift', 'It\'s the thought that counts. Put up your own Christmas tree and let family and friends leave you virtual gifts with a note inside. It\'s free:', url, 'Send a Gift link');
     }
 
     // The phone's own share menu (WhatsApp, Messages, email…). The installed
@@ -4866,6 +4866,66 @@
     //  SETTINGS
     // ═════════════════════════════════════════════════════════════
 
+    // Who uses Send a Gift and how much: totals, 30 days, and every person.
+    function treeInsights(wrap, x) {
+        var t = x.totals, day = function (d) { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+        var plural = function (n, one) { return n + ' ' + one + (n === 1 ? '' : 's'); };
+        function chart(title, k) {
+            var max = 1, sum = 0;
+            x.days.forEach(function (d) { max = Math.max(max, d[k]); sum += d[k]; });
+            return '<div class="tree-chart"><p><strong>' + title + '</strong><span class="tree-tip">' + sum + ' in 30 days</span></p><div class="tree-plot" data-sum="' + sum + ' in 30 days">' +
+                x.days.map(function (d) { return '<button aria-label="' + esc(day(d.day) + ': ' + d[k]) + '"><i style="height:' + (100 * d[k] / max).toFixed(1) + '%"></i></button>'; }).join('') +
+                '</div><div class="tree-axis"><span>' + esc(day(x.days[0].day)) + '</span><span>' + esc(day(x.days[x.days.length - 1].day)) + '</span></div></div>';
+        }
+        var card = el('<div class="card"><div class="card__title">How it\'s going</div><div class="tree-stats">' +
+            [[t.people, 'people'], [t.by_hand, 'wrapped by hand'], [t.custom, 'own ideas'], [t.photos, 'with a picture'], [t.right_away, 'open right away'], [x.days.reduce(function (a, d) { return a + d.visits; }, 0), 'visits, 30 days']].map(function (s) { return '<span><strong>' + s[0] + '</strong>' + s[1] + '</span>'; }).join('') +
+            '</div>' + chart('Gifts sent', 'gifts') + chart('Trees made', 'trees') +
+            (x.items.length ? '<p class="tree-top">Most given: ' + esc(x.items.slice(0, 3).map(function (i) { return i.name + ' (' + i.n + ')'; }).join(', ')) + '</p>' : '') + '</div>');
+        card.addEventListener('click', function (e) {
+            var b = e.target.closest('.tree-plot button');
+            if (!b) return;
+            var on = b.classList.contains('on'), plot = b.parentNode;
+            plot.querySelectorAll('.on').forEach(function (o) { o.classList.remove('on'); });
+            if (!on) b.classList.add('on');
+            plot.parentNode.querySelector('.tree-tip').textContent = on ? plot.dataset.sum : b.getAttribute('aria-label');
+        });
+        wrap.appendChild(card);
+
+        var people = el('<div class="card"><div class="card__title">People (' + t.people + ')</div>' + (x.people.length > 8 ? '<input class="input" type="search" placeholder="Find a name or email" aria-label="Find a name or email">' : '') + '<div class="tree-people"></div></div>');
+        var box = people.querySelector('.tree-people'), all = false;
+        function draw(q) {
+            box.innerHTML = '';
+            var hits = x.people.filter(function (p) { return !q || (p.name + ' ' + p.email).toLowerCase().indexOf(q) >= 0; });
+            (all || q ? hits : hits.slice(0, 8)).forEach(function (p) {
+                var did = [];
+                if (p.sent) did.push('sent ' + plural(p.sent, 'gift'));
+                if (p.trees) did.push(plural(p.trees, 'tree'));
+                if (p.trees) did.push('got ' + plural(p.got, 'gift'));
+                var row = el('<button class="row portal-row"><span class="row__body"><span class="row__name">' + esc(p.name) + '</span><span class="row__meta">' + esc(did.join(' · ')) + '</span></span><span class="row__chev">' + ICONS.chev + '</span></button>');
+                row.addEventListener('click', function () {
+                    var info = [p.email || 'No email given', 'Trees made: ' + p.trees, 'Gifts sent: ' + p.sent + (p.to.length ? ' (to ' + p.to.join(', ') + ')' : ''), 'Wrapped by hand: ' + p.by_hand, 'Gifts received: ' + p.got + ', opened: ' + p.opened, 'First seen: ' + fmtStamp(p.first), 'Last active: ' + fmtStamp(p.last)];
+                    var b = [];
+                    if (p.email) b.push({ label: 'Send an email', cls: 'btn--dark', fn: function () { openExternal('mailto:' + p.email); } });
+                    b.push({ label: 'Close' });
+                    sheet(p.name, b);
+                    var h = document.querySelector('.sheet__title');
+                    if (h) h.insertAdjacentHTML('afterend', '<div class="tree-info">' + info.map(function (l) { return '<p>' + esc(l) + '</p>'; }).join('') + '</div>');
+                });
+                box.appendChild(row);
+            });
+            if (!hits.length) box.appendChild(el('<p class="empty">' + (q ? 'Nobody by that name.' : 'Nobody yet.') + '</p>'));
+            if (!all && !q && hits.length > 8) {
+                var more = el('<button class="btn btn--ghost" style="margin-top:10px;">Show everyone</button>');
+                more.addEventListener('click', function () { all = true; draw(''); });
+                box.appendChild(more);
+            }
+        }
+        var find = people.querySelector('input');
+        if (find) find.addEventListener('input', function () { draw(find.value.trim().toLowerCase()); });
+        draw('');
+        wrap.appendChild(people);
+    }
+
     // The public Christmas tree page: numbers, switches and the trees people made.
     async function renderTrees() {
         var mine = currentScreen(), title = 'Send a Gift';
@@ -4896,6 +4956,8 @@
         top.querySelector('.btn--dark').addEventListener('click', function () { sendTreeLink(n.url); });
         top.querySelector('.btn--ghost').addEventListener('click', function () { openExternal(n.url); });
         wrap.appendChild(top);
+
+        if (d.insights) treeInsights(wrap, d.insights);
 
         var list = el('<div class="card"><div class="card__title">Trees people made</div><p class="hint" style="margin-top:0;">What\'s inside each gift is private to the tree\'s owner, so it isn\'t shown here.</p></div>');
         d.trees.forEach(function (t) {

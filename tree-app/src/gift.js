@@ -239,6 +239,25 @@ class RoundPaper {
   }
 }
 
+// ── Tape, for gifts wrapped by hand ──────────────────
+// Each bit is [ side, across, up, tilt ]: side 0 top, 1 front, 2 right, 3 left, 4 back, 5 round a hat box. Across and up run -100 to 100.
+const TAPE = { w: 0.32, h: 0.085 };
+function tapeMesh([side, u, v, tilt], { x: w, y: h, z: dp }, round) {
+  const o = 0.0145, a = (tilt * PI) / 180, g = new THREE.PlaneGeometry(TAPE.w, TAPE.h, 10, 1), p = g.attributes.position, ex = (TAPE.w * Math.abs(cos(a)) + TAPE.h * Math.abs(sin(a))) / 2 + 0.01, ey = (TAPE.w * Math.abs(sin(a)) + TAPE.h * Math.abs(cos(a))) / 2 + 0.01;
+  for (let i = 0; i < p.count; i++) { const end = Math.abs(p.getX(i)) > TAPE.w / 2 - 0.001; if (end) p.setX(i, p.getX(i) - Math.sign(p.getX(i)) * (p.getY(i) > 0 ? 0.012 : 0)); }   // torn, not cut
+  g.rotateZ(a); const at = (k, half, e) => max(-(half - e), min(half - e, (k / 100) * half)) || 0;
+  if (side === 5 || (round && side)) {
+    const r = w / 2 + o, mid = (u / 100) * PI, y = h / 2 + at(v, h / 2, ey);
+    for (let i = 0; i < p.count; i++) { const q = mid + p.getX(i) / r; p.setXYZ(i, sin(q) * r, y + p.getY(i), cos(q) * r); }
+  } else if (side === 0) {
+    let x = at(u, w / 2, ex), z = at(v, dp / 2, ey); if (round) { const d = Math.hypot(x, z), m = w / 2 - 0.18; if (d > m) { x *= m / d; z *= m / d; } }
+    g.rotateX(-PI / 2); g.translate(x, h + o, z);
+  } else {
+    const wide = side === 1 || side === 4 ? w : dp, deep = side === 1 || side === 4 ? dp : w; g.translate(at(u, wide / 2, ex), h / 2 + at(v, h / 2, ey), deep / 2 + o); g.rotateY([0, 0, PI / 2, -PI / 2, PI][side]);
+  }
+  g.computeVertexNormals(); const m = new THREE.Mesh(g, std('#f3e6bd', 0.3, 0, { transparent: true, opacity: 0.74, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 })); m.receiveShadow = true; return m;
+}
+
 // ── A whole gift ─────────────────────────────────────
 
 const CARD = () => std('#c9a679', 0.95, 0, { side: THREE.DoubleSide }), TISSUE = () => std('#f3e9d6', 0.9, 0, { side: THREE.DoubleSide });
@@ -281,7 +300,8 @@ export class Gift extends THREE.Group {
     const rb = ribbonParts(d, w, h, dp); this.top = rb.top; this.ribbons = new THREE.Group();
     rb.parts.forEach((g) => { const m = new THREE.Mesh(g, this.rmat); m.castShadow = true; m.userData.n = g.index.count; this.ribbons.add(m); }); this.add(this.ribbons);
 
-    this.bow = new THREE.Group(); this.bow.position.copy(this.top); this.bow.position.y = h + 0.018;
+    this.tape = new THREE.Group(); (d.tape || []).forEach((t) => this.tape.add(tapeMesh(t, this.size, d.shape === 'round'))); this.add(this.tape);
+    this.crook = d.hand ? 0.34 : 0; this.bow = new THREE.Group(); this.bow.rotation.z = d.hand ? -0.11 : 0; this.bow.position.copy(this.top); this.bow.position.y = h + 0.018;
     const bs = min(w, dp) * (d.ribbon === 'corner' ? 0.72 : 0.95), bg = d.bow === 'none' ? null : bowGeometry(d.bow, max(0.62, bs), max(0.09, rb.wide * (d.ribbon === 'twine' ? 1.1 : 0.9)));
     if (bg) { const m = new THREE.Mesh(bg, this.rmat); m.castShadow = true; m.rotation.y = d.ribbon === 'corner' ? PI / 4 : 0; this.bow.add(m); }
     if (d.topper !== 'none') { const t = topperMesh(d.topper, max(0.75, min(w, dp) * 0.95)); t.position.y = bg ? 0.1 : 0; t.position.z = bg ? 0.03 : 0; t.traverse((o) => { if (o.isMesh) o.castShadow = true; }); this.bow.add(t); }
@@ -294,6 +314,14 @@ export class Gift extends THREE.Group {
     this.tag = new THREE.Group(); const t = tagMesh(this.design, this.to, this.from); t.position.set(x, max(0.17, y), z); t.rotation.set(-0.05, 0, -0.1); this.tag.add(t);
     const c = new THREE.QuadraticBezierCurve3(V(this.top.x, h + 0.05, this.top.z), V(x, h + 0.09, z * 0.95), V(x + 0.01, max(0.17, y) + 0.15, z + 0.004));
     this.tag.add(new THREE.Mesh(new THREE.TubeGeometry(c, 14, 0.006, 5), std('#e9d9b4', 0.9))); this.add(this.tag); this.apply();
+  }
+  stick(t) { const m = tapeMesh(t, this.size, this.design.shape === 'round'); this.tape.add(m); return m; }
+  /** Where on the wrapped gift is this point (in the gift's own space)? */
+  side(p) {
+    const { x: w, y: h, z: dp } = this.size, pc = (n) => Math.round(max(-100, min(100, n * 100))), up = pc((p.y - h / 2) / (h / 2));
+    if (this.design.shape === 'round') return p.y > h - 0.02 ? [0, pc(p.x / (w / 2)), pc(p.z / (dp / 2))] : [5, pc(Math.atan2(p.x, p.z) / PI), up];
+    const X = p.x / (w / 2), Y = (p.y - h / 2) / (h / 2), Z = p.z / (dp / 2), m = max(Math.abs(X), Math.abs(Y), Math.abs(Z));
+    if (m === Math.abs(Y)) return [0, pc(X), pc(Z)]; if (m === Math.abs(Z)) return Z > 0 ? [1, pc(X), up] : [4, pc(-X), up]; return X > 0 ? [2, pc(-Z), up] : [3, pc(Z), up];
   }
   setNames(to, from) { this.to = to; this.from = from; this.buildTag(); }
   setItem(key) {
@@ -311,7 +339,7 @@ export class Gift extends THREE.Group {
     this.paper.set(clamp(v.wrap)); this.paper.group.visible = v.wrap >= 0;
     this.body.visible = this.lid.visible = v.wrap < 0.995;
     this.ribbons.children.forEach((m, i) => { const n = m.userData.n, k = design.ribbon === 'corner' && design.shape !== 'round' ? clamp(v.ribbon * 8 - i) : clamp(v.ribbon); m.visible = k > 0.002; m.geometry.setDrawRange(0, Math.ceil((n * k) / 6) * 6); });
-    this.bow.visible = v.bow > 0.01; this.bow.scale.setScalar(max(0.001, v.bow)); this.bow.rotation.y = (1 - v.bow) * 2;
+    this.bow.visible = v.bow > 0.01; this.bow.scale.setScalar(max(0.001, v.bow)); this.bow.rotation.y = (1 - v.bow) * 2 + this.crook; this.tape.visible = v.wrap >= 0.995;
     this.tag.visible = v.tag > 0.01; this.tag.scale.setScalar(max(0.001, v.tag));
     if (this.item) {
       const k = smooth(v.item); this.item.visible = v.item > 0.001;

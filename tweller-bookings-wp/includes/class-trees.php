@@ -2,7 +2,7 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 /**
- * Under the Tree — /send-a-gift/
+ * It's the Thought That Counts — /send-a-gift/
  *
  * A free, public page: anyone (not only clients) makes a 3D Christmas tree,
  * shares its link, and friends wrap virtual gifts and leave them under it.
@@ -16,19 +16,25 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  * reaches server logs or referrers). Only its hash is stored. The key opens
  * gifts, changes the tree and removes things.
  *
- * What is inside a gift, and its message, are only ever sent to the key
- * holder, after the tree's opening time, once they open it. Everyone else
- * sees the wrapping and the name on the tag.
+ * The giver says when each gift opens: right away, or 6am on Christmas
+ * morning. What is inside, its message and its picture are only ever sent to
+ * the key holder, after that time, once they open it. Everyone else sees the
+ * wrapping and the name on the tag. Both people get an email.
+ *
+ * Pictures live in the storage bucket (Backblaze) and are only read through
+ * this class. The numbers for the studio are in class-tree-insights.php.
  */
 class TwellerFlow2_Trees {
 
     const OPT        = 'tweller_flow_2_trees';
     const DB_OPT     = 'tweller_flow_2_trees_db';
-    const DB_VER     = '1';
+    const DB_VER     = '2';
+    const BRAND      = "It's the Thought That Counts";
     const BASE       = 'send-a-gift';
     const OLD_BASE   = 'tree';
     const NS         = 'tweller-flow-2/v1';
     const PAGE       = 'tweller-flow-2-trees';
+    const MORNING    = 'at 6am on December 25th, Christmas morning';
     const MAX_GIFTS  = 150;
     const CRON       = 'tweller_trees_notify';
 
@@ -51,16 +57,20 @@ class TwellerFlow2_Trees {
         return wp_parse_args( is_array( $s ) ? $s : array(), array(
             'enabled'  => 1,
             'emails'   => 1,
+            'need_email' => 1,   // both people get an email, so both are asked for one
             'cta_text' => 'Book a family photo session',
             'cta_url'  => '',
         ) );
     }
 
-    private static function trees_table() { global $wpdb; return $wpdb->prefix . 'tweller_trees'; }
-    private static function gifts_table() { global $wpdb; return $wpdb->prefix . 'tweller_tree_gifts'; }
+    public static function trees_table() { global $wpdb; return $wpdb->prefix . 'tweller_trees'; }
+    public static function gifts_table() { global $wpdb; return $wpdb->prefix . 'tweller_tree_gifts'; }
+
+    public static function counts_table() { global $wpdb; return $wpdb->prefix . 'tweller_tree_counts'; }
 
     public static function maybe_create_tables() {
-        if ( get_option( self::DB_OPT ) === self::DB_VER ) return;
+        $was = (string) get_option( self::DB_OPT );
+        if ( $was === self::DB_VER ) return;
         global $wpdb;
         $c = $wpdb->get_charset_collate();
         $t = self::trees_table();
@@ -93,6 +103,12 @@ class TwellerFlow2_Trees {
             message text,
             status varchar(12) NOT NULL DEFAULT 'live',
             opened_at bigint(20) NOT NULL DEFAULT 0,
+            email varchar(190) NOT NULL DEFAULT '',
+            open_at bigint(20) NOT NULL DEFAULT -1,
+            title varchar(80) NOT NULL DEFAULT '',
+            photo varchar(190) NOT NULL DEFAULT '',
+            told_at bigint(20) NOT NULL DEFAULT 0,
+            thanked_at bigint(20) NOT NULL DEFAULT 0,
             created_at bigint(20) NOT NULL DEFAULT 0,
             PRIMARY KEY  (id),
             UNIQUE KEY uid (uid),
@@ -100,6 +116,19 @@ class TwellerFlow2_Trees {
         ) $c;" );
         // Only remember success: a host that blocked the CREATE is asked again next time.
         if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $g ) ) ) === $g ) {
+            $n = self::counts_table();
+            dbDelta( "CREATE TABLE $n (
+                day date NOT NULL,
+                what varchar(16) NOT NULL,
+                n int unsigned NOT NULL DEFAULT 0,
+                PRIMARY KEY  (day,what)
+            ) $c;" );
+            if ( ! $wpdb->get_var( "SHOW COLUMNS FROM $g LIKE 'thanked_at'" ) ) return;
+            if ( $was === '1' ) {
+                // Already told about these, and Christmas now starts at 6am instead of midnight.
+                $wpdb->query( "UPDATE $g g JOIN $t t ON t.id = g.tree_id SET g.told_at = g.created_at WHERE g.created_at <= t.notified_at" );
+                $wpdb->query( $wpdb->prepare( "UPDATE $t SET open_at = open_at + 21600 WHERE open_at > %d", time() ) );
+            }
             update_option( self::DB_OPT, self::DB_VER );
         }
     }
@@ -119,6 +148,7 @@ class TwellerFlow2_Trees {
             'ring'      => 'tiny',   'book'     => 'heavy',
             'car'       => 'rattle', 'mug'      => 'heavy',
             'plane'     => 'rustle', 'heart'    => 'soft',
+            'custom'    => 'rustle',   // their own words and picture
         );
     }
 
@@ -159,6 +189,16 @@ class TwellerFlow2_Trees {
         $out['ink']         = self::colour( $d['ink'] ?? '', '#f7efdc' );
         $out['ribbonColor'] = self::colour( $d['ribbonColor'] ?? '', '#e2c27e' );
         $out['size']        = max( 0, min( 2, (int) ( $d['size'] ?? 1 ) ) );
+        // Wrapped by hand: where each bit of tape went, as [ side, across, up, tilt ]
+        $out['hand'] = empty( $d['hand'] ) ? 0 : 1;
+        $out['tape'] = array();
+        if ( $out['hand'] && is_array( $d['tape'] ?? null ) ) {
+            foreach ( array_slice( $d['tape'], 0, 8 ) as $t ) {
+                if ( ! is_array( $t ) || count( $t ) !== 4 || array_filter( $t, 'is_numeric' ) !== $t ) continue;
+                $t = array_map( 'intval', array_values( $t ) );
+                $out['tape'][] = array( max( 0, min( 5, $t[0] ) ), max( -100, min( 100, $t[1] ) ), max( -100, min( 100, $t[2] ) ), max( -90, min( 90, $t[3] ) ) );
+            }
+        }
         return $out;
     }
 
@@ -198,7 +238,17 @@ class TwellerFlow2_Trees {
 
     private static function owns( $tree, $request ) {
         $key = (string) $request->get_header( 'x_tree_key' );
-        return $key !== '' && hash_equals( $tree->key_hash, hash( 'sha256', $key ) );
+        return $key !== '' && ( hash_equals( $tree->key_hash, hash( 'sha256', $key ) ) || hash_equals( self::mail_key( $tree ), $key ) );
+    }
+
+    /** A second key for links in later emails: the first one is never stored, so it cannot be sent again. */
+    private static function mail_key( $tree ) {
+        return substr( hash_hmac( 'sha256', 'own|' . $tree->id . '|' . $tree->key_hash, wp_salt( 'auth' ) ), 0, 32 );
+    }
+
+    /** When this gift opens: the giver's choice, or the tree's on gifts from before they had one. */
+    private static function opens_at( $tree, $g ) {
+        return (int) $g->open_at < 0 ? (int) $tree->open_at : (int) $g->open_at;
     }
 
     private static function gift( $tree, $uid ) {
@@ -218,12 +268,12 @@ class TwellerFlow2_Trees {
         return $out;
     }
 
-    /** Christmas morning, midnight where the maker is. $tz is JS getTimezoneOffset() (minutes behind UTC). */
+    /** Christmas morning, 6am where that person is. $tz is JS getTimezoneOffset() (minutes behind UTC). */
     public static function christmas( $tz, $now = null ) {
         $now  = $now ?? time();
         $tz   = max( -840, min( 720, (int) $tz ) );
         $year = (int) gmdate( 'Y', $now - $tz * 60 );
-        return gmmktime( 0, 0, 0, 12, 25, $year ) + $tz * 60;   // already past: open straight away
+        return gmmktime( 6, 0, 0, 12, 25, $year ) + $tz * 60;   // already past: open straight away
     }
 
     // ── REST ─────────────────────────────────────────
@@ -233,11 +283,13 @@ class TwellerFlow2_Trees {
         $gift = $slug . '/gifts/(?P<uid>[a-z0-9]+)';
         $map  = array(
             array( 'POST',   '/trees',          'rest_create' ),
+            array( 'POST',   '/trees-count',    'rest_count' ),
             array( 'GET',    $slug,             'rest_view' ),
             array( 'POST',   $slug,             'rest_update' ),
             array( 'DELETE', $slug,             'rest_delete' ),
             array( 'POST',   $slug . '/gifts',  'rest_give' ),
             array( 'POST',   $gift . '/open',   'rest_open' ),
+            array( 'GET',    $gift . '/photo',  'rest_photo' ),
             array( 'DELETE', $gift,             'rest_remove_gift' ),
             array( 'POST',   $slug . '/report', 'rest_report' ),
             array( 'POST',   $slug . '/mute',   'rest_mute' ),
@@ -295,6 +347,15 @@ class TwellerFlow2_Trees {
         return is_array( $b ) ? $b : array();
     }
 
+    /** A clean address, '' when it may be left out, or array( what is wrong ). */
+    private static function email( $b, $missing ) {
+        $s   = self::settings();
+        $raw = is_scalar( $b['email'] ?? '' ) ? trim( (string) ( $b['email'] ?? '' ) ) : '';
+        if ( $raw === '' ) return $s['emails'] && $s['need_email'] ? array( $missing ) : '';
+        $email = sanitize_email( $raw );
+        return is_email( $email ) && strlen( $email ) <= 190 ? $email : array( 'That email address does not look right.' );
+    }
+
     public static function rest_create( $request ) {
         global $wpdb;
         $b = self::body( $request );
@@ -303,9 +364,8 @@ class TwellerFlow2_Trees {
         $name = self::line( $b['name'] ?? '', 40 );
         if ( $name === '' ) return self::fail( 'name', 'Whose tree is it? Add a name first.', 400 );
         $greeting = self::line( $b['greeting'] ?? '', 140 );
-        $raw      = is_scalar( $b['email'] ?? '' ) ? trim( (string) ( $b['email'] ?? '' ) ) : '';
-        $email    = sanitize_email( $raw );
-        if ( $raw !== '' && ! is_email( $email ) ) return self::fail( 'email', 'That email address does not look right.', 400 );
+        $email    = self::email( $b, 'Add your email so we can tell you when a gift arrives.' );
+        if ( is_array( $email ) ) return self::fail( 'email', $email[0], 400 );
         if ( self::blocked( "$name $greeting" ) ) return self::fail( 'words', 'Please choose different words.', 400 );
         if ( self::limited( 'new', 30, HOUR_IN_SECONDS ) ) return self::fail( 'slow', 'Lots of trees are going up right now. Try again in a little while.', 429 );
 
@@ -328,7 +388,7 @@ class TwellerFlow2_Trees {
             if ( $ok ) break;
         }
         if ( empty( $ok ) ) return self::fail( 'db', 'We could not save your tree. Please try again.', 500 );
-        if ( $email && ! self::limited( 'mail', 10, HOUR_IN_SECONDS ) ) self::send_owner_link( self::tree( $slug ), $key );
+        if ( $email && ! self::limited( 'mail', 30, HOUR_IN_SECONDS ) ) self::send_owner_link( self::tree( $slug ), $key );
         return self::reply( array( 'slug' => $slug, 'key' => $key, 'url' => self::url( $slug ), 'tree' => self::shape( self::tree( $slug ), true ) ), 201 );
     }
 
@@ -337,7 +397,7 @@ class TwellerFlow2_Trees {
         global $wpdb;
         $rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT * FROM ' . self::gifts_table() . " WHERE tree_id = %d AND status = 'live' ORDER BY id", $tree->id ) );
         $gifts = array();
-        foreach ( $rows as $g ) $gifts[] = self::shape_gift( $g, $owner );
+        foreach ( $rows as $g ) $gifts[] = self::shape_gift( $tree, $g, $owner );
         $out = array(
             'slug'     => $tree->slug,
             'name'     => $tree->name,
@@ -354,16 +414,17 @@ class TwellerFlow2_Trees {
         return $out;
     }
 
-    private static function shape_gift( $g, $owner ) {
+    private static function shape_gift( $tree, $g, $owner ) {
         $out = array(
             'id'     => $g->uid,
             'from'   => $g->from_name,
             'design' => self::clean_design( json_decode( (string) $g->design, true ) ),
             'opened' => $g->opened_at > 0,
+            'openAt' => self::opens_at( $tree, $g ),
         );
         if ( $owner ) {
             $out['hint'] = self::items()[ $g->item ] ?? 'soft';
-            if ( $g->opened_at > 0 ) { $out['item'] = $g->item; $out['message'] = $g->message; }
+            if ( $g->opened_at > 0 ) { $out['item'] = $g->item; $out['message'] = $g->message; $out['title'] = $g->title; $out['photo'] = $g->photo !== ''; }
         }
         return $out;
     }
@@ -404,9 +465,11 @@ class TwellerFlow2_Trees {
 
     private static function erase( $tree_id ) {
         global $wpdb;
+        $photos = $wpdb->get_col( $wpdb->prepare( 'SELECT photo FROM ' . self::gifts_table() . " WHERE tree_id = %d AND photo <> ''", $tree_id ) );
         $wpdb->delete( self::gifts_table(), array( 'tree_id' => (int) $tree_id ) );
         $wpdb->delete( self::trees_table(), array( 'id' => (int) $tree_id ) );
         wp_clear_scheduled_hook( self::CRON, array( (int) $tree_id ) );
+        self::bin( $photos );
     }
 
     public static function rest_give( $request ) {
@@ -419,11 +482,26 @@ class TwellerFlow2_Trees {
         if ( $from === '' ) return self::fail( 'from', 'Sign the tag so they know who it is from.', 400 );
         $item = is_string( $b['item'] ?? null ) ? $b['item'] : '';
         if ( ! isset( self::items()[ $item ] ) ) return self::fail( 'item', 'Choose something to put in the box.', 400 );
+        $title = $item === 'custom' ? self::line( $b['title'] ?? '', 40 ) : '';
+        $photo = $item === 'custom' && is_string( $b['photo'] ?? null ) ? $b['photo'] : '';
+        if ( $item === 'custom' && $title === '' && $photo === '' ) return self::fail( 'item', 'Say what your gift is, or add a picture.', 400 );
+        $email = self::email( $b, 'Add your email so we can confirm your gift was sent.' );
+        if ( is_array( $email ) ) return self::fail( 'email', $email[0], 400 );
+        // Pages opened before this choice existed do not send one: those follow the tree.
+        $opens   = $b['opens'] ?? '';
+        $open_at = $opens === 'now' ? 0 : ( $opens === 'christmas' ? ( (int) $tree->open_at > time() ? (int) $tree->open_at : self::christmas( $b['tz'] ?? 0 ) ) : -1 );
         $message = self::text( $b['message'] ?? '', 500 );
-        if ( self::blocked( "$from $message" ) ) return self::fail( 'words', 'Please choose different words.', 400 );
+        if ( self::blocked( "$from $title $message" ) ) return self::fail( 'words', 'Please choose different words.', 400 );
         $count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::gifts_table() . " WHERE tree_id = %d AND status = 'live'", $tree->id ) );
         if ( $count >= self::MAX_GIFTS ) return self::fail( 'full', 'There is no more room under this tree.', 409 );
         if ( self::limited( 'gift', 60, 10 * MINUTE_IN_SECONDS ) ) return self::fail( 'slow', 'That is a lot of wrapping. Take a short break and try again.', 429 );
+
+        $key = '';
+        if ( $photo !== '' ) {
+            if ( self::limited( 'photo', 40, HOUR_IN_SECONDS ) ) return self::fail( 'slow', 'That is a lot of pictures. Take a short break and try again.', 429 );
+            $key = self::keep_photo( $photo, $tree );
+            if ( is_wp_error( $key ) ) return self::fail( 'photo', $key->get_error_message(), $key->get_error_code() === 'photo_bad' ? 400 : 502 );
+        }
 
         $uid = self::random( 12 );
         $ok  = $wpdb->insert( self::gifts_table(), array(
@@ -433,11 +511,87 @@ class TwellerFlow2_Trees {
             'design'     => wp_json_encode( self::clean_design( $b['design'] ?? array() ) ),
             'item'       => $item,
             'message'    => $message,
+            'email'      => $email,
+            'open_at'    => $open_at,
+            'title'      => $title,
+            'photo'      => $key,
             'created_at' => time(),
         ) );
-        if ( ! $ok ) return self::fail( 'db', 'We could not place your gift. Please try again.', 500 );
-        self::queue_notice( $tree );
-        return self::reply( array( 'gift' => self::shape_gift( self::gift( $tree, $uid ), false ), 'undo' => self::undo_token( $uid ) ), 201 );
+        if ( ! $ok ) {
+            if ( $key !== '' ) self::bin( array( $key ) );
+            return self::fail( 'db', 'We could not place your gift. Please try again.', 500 );
+        }
+        $id = (int) $wpdb->insert_id;
+        // Both emails go out now, but after the page has its answer.
+        add_action( 'shutdown', function () use ( $id ) {
+            foreach ( array( 'fastcgi_finish_request', 'litespeed_finish_request' ) as $done ) if ( function_exists( $done ) ) { $done(); break; }
+            self::tell( $id );
+        }, 1 );
+        return self::reply( array( 'gift' => self::shape_gift( $tree, self::gift( $tree, $uid ), false ), 'undo' => self::undo_token( $uid ) ), 201 );
+    }
+
+    // ── Pictures ─────────────────────────────────────
+
+    /** Pictures only go to the storage bucket, never this server's disk. */
+    public static function photos_on() {
+        return class_exists( 'TwellerFlow2_Storage' ) && TwellerFlow2_Storage::active() && function_exists( 'imagecreatefromstring' );
+    }
+
+    /** Redraws the picture (which drops location data and anything hidden in the file) and stores it. Returns its key. */
+    private static function keep_photo( $data, $tree ) {
+        $bad = new WP_Error( 'photo_bad', 'We could not read that picture. Try another one.' );
+        if ( ! self::photos_on() ) return new WP_Error( 'photo_off', 'Pictures cannot be added right now. Your words still work.' );
+        if ( strlen( $data ) > 8 * MB_IN_BYTES || ! preg_match( '~^data:image/(?:jpeg|png|webp);base64,~', $data, $m ) ) return $bad;
+        $raw  = base64_decode( substr( $data, strlen( $m[0] ) ), true );
+        $info = $raw ? @getimagesizefromstring( $raw ) : false;
+        if ( ! $info || ! in_array( $info[2], array( IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_WEBP ), true ) || $info[0] < 1 || $info[1] < 1 || $info[0] * $info[1] > 12000000 ) return $bad;
+        $src = @imagecreatefromstring( $raw );
+        if ( ! $src ) return $bad;
+        $k   = min( 1, 1600 / max( $info[0], $info[1] ) );
+        $w   = max( 1, (int) round( $info[0] * $k ) );
+        $h   = max( 1, (int) round( $info[1] * $k ) );
+        $out = imagecreatetruecolor( $w, $h );
+        imagefill( $out, 0, 0, imagecolorallocate( $out, 255, 255, 255 ) );
+        imagecopyresampled( $out, $src, 0, 0, 0, 0, $w, $h, $info[0], $info[1] );
+        ob_start();
+        imagejpeg( $out, null, 85 );
+        $jpg = ob_get_clean();
+        $key = 'send-a-gift/' . (int) $tree->id . '/' . bin2hex( random_bytes( 16 ) ) . '.jpg';
+        $ok  = $jpg ? TwellerFlow2_Storage::put_string( $jpg, $key, 'image/jpeg' ) : $bad;
+        if ( is_wp_error( $ok ) ) {
+            error_log( 'Send a Gift picture: ' . $ok->get_error_message() );
+            return new WP_Error( 'photo_store', 'We could not save your picture. Please try again.' );
+        }
+        return $key;
+    }
+
+    /** Only for the tree's owner, and only once the gift is open. */
+    public static function rest_photo( $request ) {
+        $tree = self::tree( $request['slug'] );
+        if ( ! $tree ) return self::gone();
+        if ( ! self::owns( $tree, $request ) ) return self::not_yours();
+        $g = self::gift( $tree, $request['uid'] );
+        if ( ! $g || $g->photo === '' || ! (int) $g->opened_at ) return self::fail( 'not_found', 'There is no picture here.', 404 );
+        $jpg = '';
+        $ok  = TwellerFlow2_Storage::stream( $g->photo, function ( $chunk ) use ( &$jpg ) { $jpg .= $chunk; } );
+        if ( is_wp_error( $ok ) || $jpg === '' ) return self::fail( 'photo', 'The picture did not load. Please try again.', 502 );
+        while ( ob_get_level() ) ob_end_clean();
+        header( 'Content-Type: image/jpeg' );
+        header( 'Content-Length: ' . strlen( $jpg ) );
+        header( 'Cache-Control: no-store, private' );
+        header( 'X-Content-Type-Options: nosniff' );
+        echo $jpg; // phpcs:ignore
+        exit;
+    }
+
+    /** Erase pictures from the bucket. Any it could not reach are tried again next time. */
+    private static function bin( $keys ) {
+        $opt  = self::OPT . '_bin';
+        $keys = array_values( array_unique( array_filter( array_merge( (array) get_option( $opt, array() ), (array) $keys ) ) ) );
+        if ( ! $keys ) return;
+        $left = array();
+        foreach ( $keys as $i => $k ) if ( $i >= 200 || ! TwellerFlow2_Storage::delete( $k ) ) $left[] = $k;
+        update_option( $opt, $left, false );
     }
 
     /** Lets whoever left a gift take it back for a day, from the phone they left it on. */
@@ -452,9 +606,9 @@ class TwellerFlow2_Trees {
         if ( ! self::owns( $tree, $request ) ) return self::not_yours();
         $g = self::gift( $tree, $request['uid'] );
         if ( ! $g ) return self::fail( 'not_found', 'That gift is no longer here.', 404 );
-        if ( (int) $tree->open_at > time() ) return self::fail( 'sealed', 'No peeking! Gifts open on Christmas morning.', 403 );
+        if ( self::opens_at( $tree, $g ) > time() ) return self::fail( 'sealed', 'No peeking! This one opens at 6am on December 25th, Christmas morning.', 403 );
         if ( ! (int) $g->opened_at ) $wpdb->update( self::gifts_table(), array( 'opened_at' => time() ), array( 'id' => $g->id ) );
-        return self::reply( array( 'gift' => self::shape_gift( self::gift( $tree, $g->uid ), true ) ) );
+        return self::reply( array( 'gift' => self::shape_gift( $tree, self::gift( $tree, $g->uid ), true ) ) );
     }
 
     public static function rest_remove_gift( $request ) {
@@ -467,7 +621,10 @@ class TwellerFlow2_Trees {
             if ( ! $g || $undo === '' || ! hash_equals( self::undo_token( $g->uid ), $undo ) ) return self::not_yours();
             if ( (int) $g->opened_at || (int) $g->created_at < time() - DAY_IN_SECONDS ) return self::fail( 'late', 'This gift can no longer be taken back.', 409 );
         }
-        if ( $g ) $wpdb->delete( self::gifts_table(), array( 'id' => $g->id ) );
+        if ( $g ) {
+            $wpdb->delete( self::gifts_table(), array( 'id' => $g->id ) );
+            if ( $g->photo !== '' ) self::bin( array( $g->photo ) );
+        }
         return self::reply( array( 'ok' => true ) );
     }
 
@@ -481,7 +638,16 @@ class TwellerFlow2_Trees {
         return self::reply( array( 'ok' => true ) );
     }
 
-    // ── Emails to the maker ──────────────────────────
+    /** One tick for the studio's numbers: visits, gifts started, links shared. Nothing about who. */
+    public static function rest_count( $request ) {
+        global $wpdb;
+        $what = self::body( $request )['what'] ?? '';
+        if ( ! in_array( $what, array( 'home', 'tree', 'start', 'share' ), true ) || self::limited( 'count', 300, HOUR_IN_SECONDS ) ) return self::reply( array( 'ok' => false ) );
+        $wpdb->query( $wpdb->prepare( 'INSERT INTO ' . self::counts_table() . ' (day, what, n) VALUES (%s, %s, 1) ON DUPLICATE KEY UPDATE n = n + 1', wp_date( 'Y-m-d' ), $what ) );
+        return self::reply( array( 'ok' => true ) );
+    }
+
+    // ── Emails ───────────────────────────────────────
 
     /**
      * Sent without TwellerFlow2_Notifications::send_raw(): that copies the
@@ -491,7 +657,7 @@ class TwellerFlow2_Trees {
         if ( empty( self::settings()['emails'] ) || ! is_email( $to ) ) return false;
         $smtp = array( 'TwellerFlow2_Notifications', 'configure_smtp' );
         add_action( 'phpmailer_init', $smtp );
-        $ok = wp_mail( $to, $subject, TwellerFlow2_Notifications::wrap_email_html( $body ), array( 'Content-Type: text/html; charset=UTF-8' ) );
+        $ok = wp_mail( $to, $subject, TwellerFlow2_Notifications::wrap_email_html( '<p style="margin:0 0 22px;text-align:center;font:italic 21px Georgia,serif;color:#a01d26;">It\'s the thought that counts</p>' . $body ), array( 'Content-Type: text/html; charset=UTF-8' ) );
         remove_action( 'phpmailer_init', $smtp );
         return $ok;
     }
@@ -515,31 +681,106 @@ class TwellerFlow2_Trees {
         self::mail( $tree->email, 'Your Christmas tree is up. Keep this link', $body );
     }
 
-    /** First gift: told within minutes. After that, at most one email every six hours. */
+    private static function sealed_line( $sealed, $who = 'You' ) {
+        return $sealed ? "$who can't open it yet. It opens " . self::MORNING . '.' : "$who can open it right away.";
+    }
+
+    /** "Kern sent you a gift", to the person whose tree it is. */
+    private static function mail_got( $tree, $g ) {
+        $sealed = self::opens_at( $tree, $g ) > time();
+        $body   = '<p>Hi ' . esc_html( $tree->name ) . ',</p>'
+            . '<p style="font-size:19px;"><strong>You got a gift from ' . esc_html( $g->from_name ) . '.</strong></p>'
+            . '<p>It is a virtual gift, wrapped and waiting under your Christmas tree. <strong>' . esc_html( self::sealed_line( $sealed ) ) . '</strong>' . ( $sealed ? ' Until then, go and give it a shake.' : '' ) . '</p>'
+            . TwellerFlow2_Notifications::email_button_row( self::url( $tree->slug ) . '#key=' . self::mail_key( $tree ), $sealed ? 'See my gift' : 'Open my gift' )
+            . '<p style="font-size:13px;">This button is your private way in, so please don\'t forward this email.</p>'
+            . self::mail_footer( $tree );
+        return self::mail( $tree->email, 'You got a gift from ' . $g->from_name, $body );
+    }
+
+    /** "You sent a gift to Granny", to the person who sent it. */
+    private static function mail_sent( $tree, $g ) {
+        $sealed = self::opens_at( $tree, $g ) > time();
+        $told   = $tree->email && (int) $g->told_at ? ' We have emailed them to say it is there.' : '';
+        $body   = '<p>Hi ' . esc_html( $g->from_name ) . ',</p>'
+            . '<p style="font-size:19px;"><strong>You sent a gift to ' . esc_html( $tree->name ) . '.</strong></p>'
+            . '<p>It is under their Christmas tree.' . $told . ' <strong>' . esc_html( self::sealed_line( $sealed, 'They' ) ) . '</strong></p>'
+            . '<p>Nobody sees what is inside, or your note, until they open it.</p>'
+            . TwellerFlow2_Notifications::email_button_row( self::url( $tree->slug ), 'See it under the tree' )
+            . '<p style="margin:26px 0 0;font-size:12.5px;color:#8b857a;">You get this because this address was used to send a virtual gift on twellerstudios.com. If that was not you, you can ignore it.</p>';
+        return self::mail( $g->email, 'You sent a gift to ' . $tree->name, $body );
+    }
+
+    /** Mark one of a gift's emails as sent, before sending, so two requests never send it twice. */
+    private static function claim( $id, $col ) {
+        global $wpdb;
+        return (bool) $wpdb->query( $wpdb->prepare( 'UPDATE ' . self::gifts_table() . " SET $col = %d WHERE id = %d AND $col = 0", time(), $id ) );
+    }
+
+    private static function unclaim( $id, $col ) {
+        global $wpdb;
+        $wpdb->update( self::gifts_table(), array( $col => 0 ), array( 'id' => $id ) );
+    }
+
+    /** Someone else could type your address: no inbox gets more than 20 of these a day. */
+    private static function may_mail_sender( $email ) {
+        $k = 'tf2_tr_to_' . md5( strtolower( $email ) );
+        $n = (int) get_transient( $k );
+        if ( $n >= 20 ) return false;
+        set_transient( $k, $n + 1, DAY_IN_SECONDS );
+        return true;
+    }
+
+    /** Tell both people about a new gift. The owner gets one email per gift, but on a busy tree the rest are gathered into one. */
+    public static function tell( $gift_id ) {
+        global $wpdb;
+        if ( empty( self::settings()['emails'] ) ) return;
+        $get  = function () use ( $wpdb, $gift_id ) { return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::gifts_table() . " WHERE id = %d AND status = 'live'", $gift_id ) ); };
+        $g    = $get();
+        $tree = $g ? $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::trees_table() . " WHERE id = %d AND status = 'live'", $g->tree_id ) ) : null;
+        if ( ! $tree ) return;
+        $again = false;
+        if ( $tree->email && ! (int) $g->told_at ) {
+            $lately = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . self::gifts_table() . ' WHERE tree_id = %d AND told_at > %d', $tree->id, time() - 6 * HOUR_IN_SECONDS ) );
+            if ( $lately >= 10 ) $again = true;
+            elseif ( self::claim( $g->id, 'told_at' ) && ! self::mail_got( $tree, $g ) ) { self::unclaim( $g->id, 'told_at' ); $again = true; }
+        }
+        $g = $get();
+        if ( $g && $g->email && self::may_mail_sender( $g->email ) && self::claim( $g->id, 'thanked_at' ) && ! self::mail_sent( $tree, $g ) ) { self::unclaim( $g->id, 'thanked_at' ); $again = true; }
+        if ( $again ) self::queue_notice( $tree );
+    }
+
     private static function queue_notice( $tree ) {
-        if ( ! $tree->email || empty( self::settings()['emails'] ) ) return;
         $args = array( (int) $tree->id );
         if ( wp_next_scheduled( self::CRON, $args ) ) return;
         wp_schedule_single_event( max( time() + 5 * MINUTE_IN_SECONDS, (int) $tree->notified_at + 6 * HOUR_IN_SECONDS ), self::CRON, $args );
     }
 
+    /** Whatever tell() could not send yet. Tried once more, then left. */
     public static function send_notice( $tree_id ) {
         global $wpdb;
         $tree = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::trees_table() . " WHERE id = %d AND status = 'live'", $tree_id ) );
-        if ( ! $tree || ! $tree->email ) return;
-        $since = (int) $tree->notified_at;
-        $new   = $wpdb->get_col( $wpdb->prepare( 'SELECT from_name FROM ' . self::gifts_table() . " WHERE tree_id = %d AND status = 'live' AND created_at > %d ORDER BY id", $tree->id, $since ) );
+        if ( ! $tree || empty( self::settings()['emails'] ) ) return;
+        $t = self::gifts_table();
+        foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $t WHERE tree_id = %d AND status = 'live' AND email <> '' AND thanked_at = 0 AND created_at > %d LIMIT 50", $tree->id, time() - 2 * DAY_IN_SECONDS ) ) as $g ) {
+            if ( self::claim( $g->id, 'thanked_at' ) ) self::mail_sent( $tree, $g );
+        }
+        if ( ! $tree->email ) return;
+        $new = array_values( array_filter( $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $t WHERE tree_id = %d AND status = 'live' AND told_at = 0 ORDER BY id", $tree->id ) ), function ( $g ) { return self::claim( $g->id, 'told_at' ); } ) );
         if ( ! $new ) return;
         $wpdb->update( self::trees_table(), array( 'notified_at' => time() ), array( 'id' => $tree->id ) );
-        $n    = count( $new );
-        $who  = array_slice( array_values( array_unique( $new ) ), 0, 5 );
-        $rest = count( array_unique( $new ) ) - count( $who );
-        $body = '<p>' . ( $n === 1 ? 'There is a new gift under your tree' : "There are $n new gifts under your tree" ) . ', from ' . esc_html( implode( ', ', $who ) ) . ( $rest > 0 ? " and $rest more" : '' ) . '.</p>'
-            . '<p>' . ( (int) $tree->open_at > time() ? 'They stay sealed until Christmas morning, but you can go and shake them.' : 'They are ready to open.' ) . '</p>'
-            . TwellerFlow2_Notifications::email_button_row( self::url( $tree->slug ), 'See my tree' )
-            . '<p style="font-size:13px;">On a new phone or computer? Use the private link from your first email to open gifts.</p>'
+        $n = count( $new );
+        if ( $n === 1 ) { self::mail_got( $tree, $new[0] ); return; }
+        $names  = array_values( array_unique( wp_list_pluck( $new, 'from_name' ) ) );
+        $who    = array_slice( $names, 0, 5 );
+        $rest   = count( $names ) - count( $who );
+        $sealed = count( array_filter( $new, function ( $g ) use ( $tree ) { return self::opens_at( $tree, $g ) > time(); } ) );
+        $line   = $sealed === $n ? "You can't open them yet. They open " . self::MORNING . '.' : ( $sealed ? ( $n - $sealed ) . ' can be opened right away. The rest open ' . self::MORNING . '.' : 'You can open them right away.' );
+        $body   = '<p>Hi ' . esc_html( $tree->name ) . ',</p><p style="font-size:19px;"><strong>You got ' . $n . ' more gifts</strong>, from ' . esc_html( implode( ', ', $who ) ) . ( $rest > 0 ? " and $rest more" : '' ) . '.</p>'
+            . '<p>They are virtual gifts, waiting under your Christmas tree. <strong>' . esc_html( $line ) . '</strong></p>'
+            . TwellerFlow2_Notifications::email_button_row( self::url( $tree->slug ) . '#key=' . self::mail_key( $tree ), 'See my gifts' )
+            . '<p style="font-size:13px;">This button is your private way in, so please don\'t forward this email.</p>'
             . self::mail_footer( $tree );
-        self::mail( $tree->email, $n === 1 ? 'A gift just landed under your tree' : "$n gifts just landed under your tree", $body );
+        self::mail( $tree->email, "You got $n more gifts", $body );
     }
 
     public static function rest_mute( $request ) {
@@ -611,7 +852,7 @@ class TwellerFlow2_Trees {
     // ── Admin ────────────────────────────────────────
 
     public static function admin_menu() {
-        add_submenu_page( 'tweller-flow-2', 'Christmas Trees', 'Christmas Trees', 'manage_options', self::PAGE, array( __CLASS__, 'admin_page' ) );
+        add_submenu_page( 'tweller-flow-2', 'Send a Gift', 'Send a Gift', 'manage_options', self::PAGE, array( __CLASS__, 'admin_page' ) );
     }
 
     public static function admin_page() {
@@ -622,7 +863,7 @@ class TwellerFlow2_Trees {
         include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/trees.php';
     }
 
-    private static function stats() {
+    public static function stats() {
         global $wpdb;
         $t = self::trees_table();
         $g = self::gifts_table();
@@ -654,22 +895,22 @@ class TwellerFlow2_Trees {
     public static function app_summary() {
         $n = self::stats();
         return array(
-            'enabled' => (bool) self::settings()['enabled'], 'url' => self::url(), 'image' => TWELLER_FLOW_2_PLUGIN_URL . 'public/img/tree-og.jpg',
-            'trees' => (int) ( $n->trees ?? 0 ), 'gifts' => (int) ( $n->gifts ?? 0 ), 'opened' => (int) ( $n->opened ?? 0 ), 'reported' => (int) ( $n->reported ?? 0 ),
+            'enabled' => (bool) self::settings()['enabled'], 'url' => self::url(), 'image' => TWELLER_FLOW_2_PLUGIN_URL . 'public/img/tree-og.jpg?ver=' . TWELLER_FLOW_2_VERSION,
+            'brand' => self::BRAND, 'trees' => (int) ( $n->trees ?? 0 ), 'gifts' => (int) ( $n->gifts ?? 0 ), 'opened' => (int) ( $n->opened ?? 0 ), 'reported' => (int) ( $n->reported ?? 0 ),
         );
     }
 
     public static function app_routes() {
         $auth = array( 'TwellerFlow2_Photo_Automation', 'verify_api_key' );
         register_rest_route( self::NS, '/automation/trees', array( 'methods' => 'GET', 'permission_callback' => $auth, 'callback' => function () {
-            // Like the admin screen: no gift contents, messages, emails or keys.
+            // Like the admin screen: no messages, pictures or keys.
             $rows = array_map( function ( $r ) {
                 return array(
                     'id' => (int) $r->id, 'name' => $r->name, 'greeting' => (string) $r->greeting, 'url' => self::url( $r->slug ), 'gifts' => (int) $r->gifts,
                     'made' => wp_date( 'Y-m-d H:i:s', (int) $r->created_at ), 'reports' => (int) $r->reports, 'live' => $r->status === 'live',
                 );
             }, (array) self::newest() );
-            return rest_ensure_response( array( 'ok' => true, 'summary' => self::app_summary(), 'emails' => (bool) self::settings()['emails'], 'trees' => $rows ) );
+            return rest_ensure_response( array( 'ok' => true, 'summary' => self::app_summary(), 'emails' => (bool) self::settings()['emails'], 'photos' => self::photos_on(), 'trees' => $rows, 'insights' => TwellerFlow2_Tree_Insights::for_app() ) );
         } ) );
         register_rest_route( self::NS, '/automation/trees/settings', array( 'methods' => 'POST', 'permission_callback' => $auth, 'callback' => function ( $q ) {
             $s = self::settings();
@@ -699,6 +940,7 @@ class TwellerFlow2_Trees {
         update_option( self::OPT, array(
             'enabled'  => empty( $p['enabled'] ) ? 0 : 1,
             'emails'   => empty( $p['emails'] ) ? 0 : 1,
+            'need_email' => empty( $p['need_email'] ) ? 0 : 1,
             'cta_text' => sanitize_text_field( $p['cta_text'] ?? '' ),
             'cta_url'  => esc_url_raw( $p['cta_url'] ?? '' ),
         ) );

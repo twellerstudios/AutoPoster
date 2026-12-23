@@ -1,4 +1,4 @@
-/* Under the Tree (/tree/). Evergreen, cream card and Christmas red, as in the studio's Christmas ads. */
+/* It's the Thought That Counts (/send-a-gift/). Evergreen, cream card and Christmas red, as in the studio's Christmas ads. */
 @font-face { font-family: TreeSerif; src: url("../landing/fonts/playfair-display-latin-800-normal.woff2") format("woff2"); font-weight: 800; font-display: swap; }
 @font-face { font-family: TreeSerif; src: url("../landing/fonts/playfair-display-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; }
 @font-face { font-family: TreeItalic; src: url("../landing/fonts/cormorant-garamond-latin-500-italic.woff2") format("woff2"); font-weight: 500; font-style: italic; font-display: swap; }
@@ -28,7 +28,8 @@ body[data-room="snowday"] #app { background: radial-gradient(circle at 50% 36%, 
 .top { position: absolute; inset: 0 0 auto; display: flex; align-items: center; gap: 4px; padding: calc(8px + env(safe-area-inset-top, 0px)) 10px 0 18px; z-index: 3; pointer-events: none; }
 .top > * { pointer-events: auto; }
 .gap { flex: 1; }
-.word { font: 600 18px/1 TreeSerif, Georgia, serif; color: var(--on); text-decoration: none; padding: 13px 0; }
+#app[data-screen="home"] .word { visibility: hidden; }
+.word { white-space: nowrap; font: 600 clamp(14px, 4.4vw, 18px)/1 TreeSerif, Georgia, serif; color: var(--on); text-decoration: none; padding: 13px 0; }
 .round { width: 44px; height: 44px; flex: none; display: grid; place-content: center; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }
 .top .round { color: var(--on); }
 /* Up close to a gift, the branches fill the top of the screen: only the sound button stays */
@@ -150,6 +151,36 @@ details[open] summary::after { transform: translateY(4px) rotate(225deg); }
 
 .cue { position: absolute; z-index: 3; top: calc(9px + env(safe-area-inset-top, 0px)); left: 14px; margin: 0; padding: 10px 17px; border-radius: 22px; width: max-content; max-width: calc(100vw - 80px); text-align: center; font-weight: 600; font-size: 15px; background: var(--card); color: var(--ink); box-shadow: 0 8px 22px -8px rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .25s; }
 .cue.on { opacity: 1; }
+.mine { display: grid; place-content: center; width: 58px; height: 58px; margin: 5px auto; border-radius: 14px; background: #fffdf6; border: 2px dashed #a99c80; color: var(--red); }
+.own-gift:empty { display: none; }
+.own-gift .field { margin-bottom: 8px; }
+.pic-row { display: flex; gap: 8px; }
+.pic-row .btn { min-height: 48px; font-size: 15.5px; }
+.pic-row > button { width: auto; flex: none; }
+.pick { position: relative; cursor: pointer; }
+.pick input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 0; }
+.pick:focus-within { outline: 3px solid #c9922e; outline-offset: 2px; }
+.when { margin: 14px 0 0; }
+.when .choice { margin-bottom: 0; }
+.shot { display: block; margin: 4px 0 12px; }
+.shot img { display: block; max-width: 100%; max-height: 34dvh; margin: 0 auto; border-radius: 12px; }
+.by-hand { display: flex; align-items: center; gap: 9px; }
+.by-hand .i { color: var(--red); }
+.folds { display: flex; gap: 6px; margin: 2px 0 4px; }
+.folds i { flex: 1; height: 6px; border-radius: 3px; background: var(--card-2); transition: background .3s; }
+.folds i.on { background: var(--red); }
+
+/* Share: a row of ornaments */
+.balls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 6px; margin: 8px 0 14px; }
+.ball { display: grid; justify-items: center; gap: 8px; padding: 0; border: 0; background: none; color: var(--ink); font: 400 14px/1.2 TreeSans, sans-serif; cursor: pointer; }
+.ball i { position: relative; display: grid; place-content: center; width: 58px; height: 58px; margin-top: 9px; border-radius: 50%; color: #fff8ea; background: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, .5), rgba(255, 255, 255, 0) 34%), var(--c); box-shadow: inset -5px -7px 12px rgba(0, 0, 0, .24), 0 6px 14px -7px rgba(23, 53, 42, .7); transition: transform .3s var(--out); }
+.ball i::before { content: ""; position: absolute; left: 50%; top: -6px; width: 16px; height: 9px; margin-left: -8px; border-radius: 3px 3px 1px 1px; background: linear-gradient(90deg, #b98a35, #f2d991 45%, #b98a35); }
+.ball .i { width: 27px; height: 27px; }
+.ball:active i { transform: rotate(-9deg) scale(.95); }
+.ball[aria-busy] { pointer-events: none; opacity: .6; }
+.b-wa { --c: #1c7a48; } .b-fb { --c: #2a559c; } .b-ig { --c: #a82a63; } .b-copy { --c: #a01d26; } .b-mail { --c: #8a6420; } .b-more { --c: #17452f; }
+@media (min-width: 420px) and (min-height: 520px) { .balls { grid-template-columns: repeat(6, 1fr); } .ball { font-size: 12.5px; } .ball i { width: 50px; height: 50px; } }
+
 .soon { position: absolute; z-index: 3; left: 14px; top: calc(62px + env(safe-area-inset-top, 0px)); width: 116px; padding: 5px 5px 8px; border-radius: 16px; background: var(--card); box-shadow: 0 10px 26px -10px rgba(0, 0, 0, .6); text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transform: scale(.9); transform-origin: 0 0; transition: opacity .3s, transform .3s var(--out), visibility .3s; }
 .soon.on { opacity: 1; visibility: visible; transform: none; }
 .soon canvas { display: block; width: 106px; height: 106px; border-radius: 12px; background: #2a5546; }

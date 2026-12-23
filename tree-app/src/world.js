@@ -188,10 +188,15 @@ export class World {
     const m = this.mode, g = this.work;
     if (m === 'tree') { const k = 5.2 / this.w; this.az -= dx * k; this.vaz = this.vaz * 0.6 - dx * k * 60 * 0.4 * 0.5; return; }
     if (!g) return;
-    if (m === 'spin') { g.rotation.y += dx * 0.011; this.touch(); return; }
-    if (m === 'wrap' || m === 'ribbon') {
-      const key = m, before = g.v[key], next = min(1, max(this.goal[key], 0) + (abs(dx) + abs(dy)) / (m === 'wrap' ? 620 : 380)); this.goal[key] = next; if (m === 'wrap' && this.rollMesh) this.clearRoll(true);
-      if (Math.floor(next * 11) !== Math.floor((d.last || 0) * 11)) play(m === 'wrap' ? 'paper' : 'ribbon'); d.last = next; void before; this.touch(); this.on.progress && this.on.progress(next); if (next >= 1) this.finish(); return;
+    if (m === 'spin' || m === 'tape') { g.rotation.y += dx * 0.011; this.touch(); return; }
+    if (m === 'wrap') {
+      const f = this.folds; if (!f || d.spent || f.n >= f.stops.length) return; const lo = f.n ? f.stops[f.n - 1] : 0, stop = f.stops[f.n], now = performance.now(); f.t = f.t || now; if (this.rollMesh) this.clearRoll(true);
+      const next = min(stop, max(this.goal.wrap, lo) + ((abs(dx) + abs(dy)) * (stop - lo)) / 210); this.goal.wrap = next; if (Math.floor(next * 14) !== d.last) { d.last = Math.floor(next * 14); play('paper'); } this.touch(); this.on.progress && this.on.progress(next);
+      if (next >= stop) { d.spent = true; this.folded(now - f.t); } return;
+    }
+    if (m === 'ribbon') {
+      const key = m, before = g.v[key], next = min(1, max(this.goal[key], 0) + (abs(dx) + abs(dy)) / 380); this.goal[key] = next;
+      if (Math.floor(next * 11) !== Math.floor((d.last || 0) * 11)) play('ribbon'); d.last = next; void before; this.touch(); this.on.progress && this.on.progress(next); if (next >= 1) this.finish(); return;
     }
     if (m === 'shake' || m === 'unwrap') {
       g.position.x = STAGE.x + max(-0.35, min(0.35, g.position.x + dx * 0.006)); g.rotation.z = max(-0.3, min(0.3, g.rotation.z - dx * 0.006)); this.touch(); const s = Math.sign(dx);
@@ -199,14 +204,28 @@ export class World {
       if (m === 'unwrap') { this.moved = (this.moved || 0) + abs(dx) + abs(dy); const q = min(1, this.moved / 420), r = max(0, 1 - q * 1.6); this.goal.ribbon = r; this.goal.bow = r > 0.7 ? 1 : 0; this.goal.tag = r > 0.5 ? 1 : 0; this.goal.wrap = 1 - max(0, q - 0.55) * 0.9; if (Math.floor(q * 8) !== d.last) { d.last = Math.floor(q * 8); play(q < 0.6 ? 'ribbon' : 'paper'); } if (q >= 1) this.finish(); }
     }
   }
+  /** Wrapping by hand is a few folds, one swipe each. */
+  byHand() { this.folds = { n: 0, t: 0, stops: this.work.design.shape === 'round' ? [0.62, 1] : [0.34, 0.6, 1] }; }
+  folded(ms) { const f = this.folds; f.n++; f.t = 0; const last = f.n >= f.stops.length; play('thud'); if (last) { this.mode = 'busy'; this.look('stage'); } this.on.fold && this.on.fold(f.n, ms, last); }
+  /** The next fold, for anyone who would rather tap a button. */
+  async foldNext() { const f = this.folds; if (!f || this.run || f.n >= f.stops.length) return; if (await this.auto('wrap', false, f.stops[f.n])) { this.setMode('wrap'); this.folded(0); } }
+  /** Tape where you tapped. Returns where that was, or null if you missed. */
+  tapeAt(x, y) {
+    const g = this.work, b = this.canvas.getBoundingClientRect(), ray = new THREE.Raycaster(), s = g.size; this.camera.updateMatrixWorld(); g.updateMatrixWorld(true); ray.setFromCamera(new THREE.Vector2(((x - b.left) / b.width) * 2 - 1, 1 - ((y - b.top) / b.height) * 2), this.camera);
+    const geo = g.design.shape === 'round' ? new THREE.CylinderGeometry(s.x / 2, s.x / 2, s.y, 40) : new THREE.BoxGeometry(s.x, s.y, s.z), m = new THREE.Mesh(geo); m.matrixAutoUpdate = false; m.matrixWorld.copy(g.matrixWorld).multiply(new THREE.Matrix4().makeTranslation(0, s.y / 2, 0)); const hit = ray.intersectObject(m)[0]; geo.dispose(); m.material.dispose();
+    return hit ? [...g.side(g.worldToLocal(hit.point.clone())), Math.round((Math.random() - 0.5) * 70)] : null;
+  }
+  stick(t) {
+    const g = this.work, m = g.stick(t); play('tape'); this.tween(this.calm ? 1 : 300, (k) => { m.material.opacity = 0.74 * min(1, k * 3); const s = this.calm ? 0 : sin(k * PI); g.scale.set(1 + s * 0.035, 1 - s * 0.05, 1 + s * 0.035); });
+  }
   finish() { const f = this.on.finish; this.drag = null; const m = this.mode; this.mode = 'busy'; f && f(m); }
   /** The button that does the same as dragging. It always plays, even with reduced motion: it was asked for. Resolves false if something else took over. */
-  async auto(key, again) {
+  async auto(key, again, to = 1) {
     const g = this.work, wrap = key === 'wrap', run = {}; if (again) { this.goal[key] = 0; if (!wrap) this.goal.bow = 0; }
     this.mode = 'busy'; this.drag = null; this.run = run; if (wrap) this.clearRoll(true);
-    const from = max(0, min(1, this.goal[key])); let k = -1, closer = !wrap;
-    await this.tween(wrap ? 500 + 2300 * (1 - from) : 550 + 900 * (1 - from), (t) => {
-      if (this.work !== g || this.run !== run) return; const q = wrap ? t : min(1, t / 0.66), p = from + (1 - from) * (0.5 - 0.5 * cos(q * PI)); this.goal[key] = g.v[key] = p;
+    const from = max(0, min(to, this.goal[key])); let k = -1, closer = !wrap;
+    await this.tween(wrap ? (to < 1 ? 250 : 500) + 2300 * (to - from) : 550 + 900 * (1 - from), (t) => {
+      if (this.work !== g || this.run !== run) return; const q = wrap ? t : min(1, t / 0.66), p = from + (to - from) * (0.5 - 0.5 * cos(q * PI)); this.goal[key] = g.v[key] = p;
       if (!wrap) { const b = max(0, (t - 0.62) / 0.38); this.vel.bow = 0; this.goal.bow = g.v.bow = b ? 1 + 2.2 * (b - 1) ** 3 + 1.2 * (b - 1) ** 2 : 0; }   // the bow springs open as the ribbon meets
       if (!closer && p > 0.5) { closer = true; this.look('stage'); }   // move in while the ends fold, not after
       if (Math.floor(p * 9) !== k) { k = Math.floor(p * 9); play(wrap ? 'paper' : 'ribbon'); }
@@ -216,6 +235,7 @@ export class World {
   /** A new bow or topper pops on. */
   pop() { const g = this.work; if (!g || this.calm || this.run) return; g.v.bow = 0.35; this.vel.bow = 0; this.goal.bow = 1; this.touch(); }
   tap(e) {
+    if (this.mode === 'tape') { const t = this.tapeAt(e.clientX, e.clientY); if (t) this.on.tape && this.on.tape(t); return; }
     if (this.mode !== 'tree') return; const b = this.canvas.getBoundingClientRect(), v = new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), ray = new THREE.Raycaster(); this.camera.updateMatrixWorld(); ray.setFromCamera(v, this.camera);
     let best = null, near = Infinity; const box = new THREE.Box3(), hit = new THREE.Vector3(); this.pile.children.forEach((o) => { box.setFromObject(o).expandByScalar(0.05); const p = ray.ray.intersectBox(box, hit); if (p && o.visible) { const d = p.distanceTo(ray.ray.origin); if (d < near) { near = d; best = o; } } }); if (best) { play('tap'); this.on.pick && this.on.pick(best.userData.id); }
   }
@@ -241,7 +261,7 @@ export class World {
     if (!this.ready) { this.ready = true; this.on.ready && this.on.ready(); }
   }
   /** An opened gift, as it was left: box open, present out. */
-  showOpened(data, to) { const g = this.begin(data.design, { from: data.from, to, item: data.item }); this.to({ lid: 0, wrap: -1, ribbon: 0, bow: 0, tag: 0, item: 1 }); Object.assign(g.v, { lid: 0, wrap: -1, ribbon: 0, bow: 0, tag: 0 }); g.apply(); this.fetched = null; this.look('open'); this.mode = 'spin'; }
+  showOpened(data, to, item) { const g = this.begin(data.design, { from: data.from, to, item }); this.to({ lid: 0, wrap: -1, ribbon: 0, bow: 0, tag: 0, item: 1 }); Object.assign(g.v, { lid: 0, wrap: -1, ribbon: 0, bow: 0, tag: 0 }); g.apply(); this.fetched = null; this.look('open'); this.mode = 'spin'; }
   /** Little pictures of the presents, for the chooser. */
   thumbs(keys, size = 168) {
     const s = new THREE.Scene(), cam = new THREE.PerspectiveCamera(26, 1, 0.1, 20), out = {}, cv = document.createElement('canvas'), c = cv.getContext('2d'); cv.width = cv.height = size; s.environment = this.scene.environment; s.environmentIntensity = 0.9;

@@ -4845,24 +4845,25 @@
         state.uploading = true;
         btn.disabled = true;
         var bar = document.getElementById('q-bar');
-        var ok = 0, failed = 0;
+        var ok = 0, failed = 0, onServer = 0;
 
         for (var i = 0; i < pending.length; i++) {
-            var item = pending[i];
+            var item = pending[i], sent = null;
             btn.textContent = 'Uploading ' + (i + 1) + ' / ' + pending.length + '...';
             if (bar) bar.style.width = Math.round((i / pending.length) * 100) + '%';
             try {
                 if (item.type === 'gallery') {
-                    await TwellerApi.uploadGalleryPhoto(item.code, item.blob, item.filename);
+                    sent = await TwellerApi.uploadGalleryPhoto(item.code, item.blob, item.filename);
                 } else if (item.type === 'preview') {
                     await TwellerApi.uploadOriginalPreview(item.code, item.blob, item.filename);
                 } else if (item.type === 'original') {
-                    await TwellerApi.uploadOriginal(item.code, item.blob, item.filename);
+                    sent = await TwellerApi.uploadOriginal(item.code, item.blob, item.filename);
                 } else {
-                    await TwellerApi.uploadProof(item.code, item.blob, item.filename, item.filename);
+                    sent = await TwellerApi.uploadProof(item.code, item.blob, item.filename, item.filename);
                 }
                 item.status = 'done';
                 ok++;
+                if (sent && sent.stored === 'server') onServer++;
             } catch (e) {
                 item.status = 'error';
                 item.error = e.message;
@@ -4875,7 +4876,85 @@
         state.uploading = false;
         refreshBadge();
         toast(ok + ' uploaded' + (failed ? ', ' + failed + ' failed (tap Upload again to retry)' : '') + '.');
+        if (onServer) warnOnServer(onServer);
         renderQueue();
+    }
+
+    // Uploads that reached the website but not the bucket. Only worth saying
+    // when a bucket is in use.
+    async function warnOnServer(n) {
+        try { if (!(await TwellerApi.fetchStorage()).active) return; } catch (e) { return; }
+        toast((n === 1 ? '1 photo is' : n + ' photos are') + ' on the website for now. Your photo storage could not be reached, so ' + (n === 1 ? 'it' : 'they') + ' will move there later.', 7000);
+    }
+
+    // Where the photo files are: the website's Photo Storage page, in the app.
+    async function renderStorage() {
+        var mine = currentScreen(), title = 'Photo storage';
+        view.innerHTML = '';
+        view.appendChild(topbar(title));
+        view.appendChild(el('<div class="wrap"><div class="skeleton" style="height:220px;"></div></div>'));
+        var d;
+        try { d = await TwellerApi.fetchStorage(); } catch (e) {
+            if (currentScreen() !== mine) return;
+            view.innerHTML = '';
+            view.appendChild(topbar(title));
+            view.appendChild(el('<div class="wrap"><div class="card"><p class="empty">' + (/HTTP 404|No route/i.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.93.0 or later.' : 'Could not load this.<br>' + esc(e.message)) + '</p></div></div>'));
+            return;
+        }
+        if (currentScreen() !== mine) return;
+        view.innerHTML = '';
+        var screen = el('<div class="screen"></div>'), wrap = el('<div class="wrap"></div>');
+        screen.appendChild(topbar(title));
+        screen.appendChild(wrap);
+        view.appendChild(screen);
+        var card = el('<div class="card"></div>'), running = false, moved = 0;
+        wrap.appendChild(card);
+        var num = function (n) { return Number(n).toLocaleString('en-US'); };
+        var gb = function (b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / 1048576) + ' MB'; };
+
+        function draw(note) {
+            var c = d.counts, cu = c.culling, all = c.s3 + c.local, pct = all ? Math.floor(100 * c.s3 / all) : 0;
+            var line = function (name, there, here) { return '<div class="kv"><span class="kv__k">' + name + '</span><span class="kv__v">' + num(there) + ' in storage' + (here ? '<br>' + num(here) + ' on the website' : '') + '</span></div>'; };
+            card.innerHTML = '<div class="card__title">' + esc(d.active ? d.provider + ' · ' + d.bucket : 'Not switched on') + '</div>' +
+                '<div class="tree-stats"><span><strong>' + num(c.s3) + '</strong>in storage</span><span><strong>' + num(c.local) + '</strong>on the website</span><span><strong>' + (d.free === null ? '—' : gb(d.free)) + '</strong>free on the website</span></div>' +
+                '<div class="progress"><div class="progress__bar" style="width:' + pct + '%"></div></div>' +
+                line('Culling photos', cu.s3, cu.local) + line('Gallery photos', c.s3 - cu.s3, c.local - cu.local) +
+                (c.s3_bytes ? '<div class="kv"><span class="kv__k">Space used in storage</span><span class="kv__v">' + gb(c.s3_bytes) + '</span></div>' : '') +
+                '<p class="hint st-note"></p>';
+            card.querySelector('.st-note').textContent = note || (!d.active ? 'New photos are kept on the website. Switch storage on in your website under Tweller Bookings > Photo Storage.'
+                : running ? 'Moving now. ' + num(moved) + ' moved so far. Keep this screen open.'
+                : d.paused ? 'Paused. Older photos stay where they are. New uploads still go to storage.'
+                : c.local && c.local <= c.recent ? 'Only photos uploaded in the last 10 minutes are left. They can move after that.'
+                : c.local ? (d.auto_move ? 'Older photos move by themselves, a batch every few minutes.' : 'Older photos stay on the website until you move them.')
+                : 'Every photo is in storage. New uploads go straight there.');
+            if (d.last_error && c.local) card.appendChild(el('<p class="q-item__err">Last problem: ' + esc(d.last_error) + '</p>'));
+            if (!d.active) return;
+            var button = function (label, cls, fn) { var b = el('<button class="btn ' + cls + '">' + label + '</button>'); b.addEventListener('click', function () { b.disabled = true; fn(); }); card.appendChild(b); };
+            if (running) return button('Stop', 'btn--ghost', function () { running = false; });
+            if (d.paused) return button('Resume moving', 'btn--dark', function () { act('resume'); });
+            if (c.stuck) button('Try the ' + c.stuck + ' stuck again', 'btn--ghost', function () { act('retry', move); });
+            if (c.local > c.recent) button('Move them now', 'btn--dark', move);
+            if (c.local && d.auto_move) button('Pause moving', 'btn--ghost', function () { act('pause'); });
+        }
+        async function act(what, then) {
+            try { d = await TwellerApi.storageDo(what); } catch (e) { return draw('That did not work: ' + e.message); }
+            if (then) then(); else draw();
+        }
+        async function move() {
+            running = true; moved = 0; draw();
+            while (running && currentScreen() === mine) {
+                try { d = await TwellerApi.storageDo('move'); } catch (e) { running = false; return draw('Stopped: ' + e.message); }
+                moved += d.run.moved;
+                if (d.run.errors.length && !d.run.moved) { running = false; return draw('Stopped.'); }
+                if (d.paused || d.counts.local <= d.counts.recent || (!d.run.moved && !d.run.busy)) break;
+                draw();
+                if (d.run.busy) await new Promise(function (r) { setTimeout(r, 4000); });
+            }
+            running = false;
+            draw();
+            if (moved) toast(num(moved) + (moved === 1 ? ' photo' : ' photos') + ' moved to storage.');
+        }
+        draw();
     }
 
     // ═════════════════════════════════════════════════════════════
@@ -5158,6 +5237,10 @@
         var sp = el('<div class="card"><div class="card__title">Social media portal</div><p class="hint" style="margin-top:0;">A private sign-in where your social media person sees the albums that are OK to post and downloads photos.</p><button class="btn btn--dark">Open</button></div>');
         sp.querySelector('button').addEventListener('click', function () { push(renderPortal); });
         wrap.appendChild(sp);
+
+        var st = el('<div class="card"><div class="card__title">Photo storage</div><p class="hint" style="margin-top:0;">See how many gallery and culling photos are in your storage and how many are still on the website, and move them over.</p><button class="btn btn--ghost">Open photo storage</button></div>');
+        st.querySelector('button').addEventListener('click', function () { push(renderStorage); });
+        wrap.appendChild(st);
 
         var tg = el('<div class="card"><div class="card__title">Send a Gift</div><p class="hint" style="margin-top:0;">The free Christmas tree page: share it, see the trees people made, or switch it off.</p><button class="btn btn--dark">Open</button></div>');
         tg.querySelector('button').addEventListener('click', function () { push(renderTrees); });

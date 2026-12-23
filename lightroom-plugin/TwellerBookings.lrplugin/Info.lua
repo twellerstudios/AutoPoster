@@ -19,5 +19,5 @@ return {
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
     },
 
-    VERSION = { major = 2, minor = 5, revision = 0 },
+    VERSION = { major = 2, minor = 6, revision = 0 },
 }

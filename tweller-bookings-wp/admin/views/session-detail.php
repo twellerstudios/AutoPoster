@@ -777,10 +777,9 @@
                     <?php
                     if ( $culling_enabled ) {
                         $proofs    = TwellerFlow2_Culling::get_proofs( $session->id );
-                        $proof_url = TwellerFlow2_Culling::get_proof_url( $session->tracking_code );
                         foreach ( $proofs as $proof ) : ?>
                             <div class="pm-proof" data-id="<?php echo $proof->id; ?>" style="position:relative; border-radius:6px; overflow:hidden; width:80px; height:80px; background:#F3F4F6; border:2px solid transparent; flex-shrink:0;">
-                                <img src="<?php echo esc_url( $proof_url . '/thumbs/' . $proof->filename ); ?>" alt="<?php echo esc_attr( $proof->filename ); ?>" style="width:80px; height:80px; object-fit:cover; display:block;">
+                                <img src="<?php echo esc_url( TwellerFlow2_Culling::proof_urls( $session->tracking_code, $proof )['thumb_url'] ); ?>" alt="<?php echo esc_attr( $proof->filename ); ?>" style="width:80px; height:80px; object-fit:cover; display:block;">
                                 <button class="pm-delete-btn" data-id="<?php echo $proof->id; ?>" title="Delete proof" style="position:absolute; top:3px; right:3px; width:20px; height:20px; background:rgba(220,38,38,0.85); color:#fff; border:none; border-radius:50%; font-size:11px; cursor:pointer; line-height:20px; padding:0; text-align:center; display:none;">&times;</button>
                             </div>
                         <?php endforeach;

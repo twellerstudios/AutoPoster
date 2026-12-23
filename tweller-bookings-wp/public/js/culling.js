@@ -144,6 +144,25 @@
         });
     }
 
+    // Photo links expire after some hours. If one stops loading because the page
+    // was left open, fetch new links once and put them in place.
+    var renewedAt = 0;
+    portal.addEventListener('error', function (e) {
+        if (!e.target || e.target.tagName !== 'IMG' || !state.proofs.length || Date.now() - renewedAt < 60000) return;
+        renewedAt = Date.now();
+        var old = {};
+        state.proofs.forEach(function (p) { old[p.thumb_url] = [p, 'thumb_url']; old[p.url] = [p, 'url']; });
+        api(token ? '?token=' + encodeURIComponent(token) : '').then(function (data) {
+            var now = {};
+            (data.proofs || []).forEach(function (p) { now[p.id] = p; });
+            state.proofs.forEach(function (p) { if (now[p.id]) { p.thumb_url = now[p.id].thumb_url; p.url = now[p.id].url; } });
+            document.querySelectorAll('.tc-portal img, .tc-lb img').forEach(function (im) {
+                var was = old[im.getAttribute('src')];
+                if (was) im.src = was[0][was[1]];
+            });
+        }).catch(function () {});
+    }, true);
+
     function fail(msg, canRetry) {
         el.errorText.textContent = msg;
         show(el.retry, !!canRetry);

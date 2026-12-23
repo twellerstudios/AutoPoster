@@ -2,7 +2,8 @@
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 /**
- * Gallery photos in a storage bucket instead of on the web server's disk.
+ * Gallery and culling photos in a storage bucket instead of on the web
+ * server's disk.
  *
  * Works with any S3-compatible service: Amazon S3, Backblaze B2, Cloudflare
  * R2, Wasabi. The website, gallery pages, passwords and downloads stay in
@@ -16,7 +17,8 @@ if ( ! defined( 'ABSPATH' ) ) exit;
  *    guessed from the client's name or shoot date.
  *  - A photo is deleted from the server only after the bucket has confirmed
  *    the upload (Content-MD5 checked by the bucket, size checked after).
- *  - Older galleries move over in the background, a batch at a time.
+ *  - Older galleries and culling photos move over in the background, a batch
+ *    at a time.
  *
  * No SDK: requests are signed here with AWS Signature Version 4 and sent
  * with cURL, streaming files to and from disk.
@@ -26,9 +28,9 @@ class TwellerFlow2_Storage {
     const OPT         = 'tweller_flow_2_storage';
     const OPT_DIR     = 'tweller_flow_2_s3_dir_';       // + session id → that gallery's folder
     const OPT_STATUS  = 'tweller_flow_2_storage_status'; // mover progress and last error
-    const OPT_FAILS   = 'tweller_flow_2_storage_fails';  // photo id → failed attempts
+    const OPT_FAILS   = 'tweller_flow_2_storage_fails';  // photo id (or p + culling photo id) → failed attempts
     const DB_OPT      = 'tweller_flow_2_storage_db';
-    const DB_VERSION  = '1';
+    const DB_VERSION  = '2';
     const CRON        = 'tweller_storage_move';
     const LOCK        = 'tf2_storage_lock';
     const OPT_PAUSED  = 'tweller_flow_2_storage_paused'; // when moving was paused (0 = not paused)
@@ -48,6 +50,7 @@ class TwellerFlow2_Storage {
         add_action( 'admin_init', array( __CLASS__, 'handle_admin_post' ) );
         add_action( 'admin_menu', array( __CLASS__, 'admin_menu' ), 30 );
         add_action( 'init', array( __CLASS__, 'schedule' ), 20 );
+        add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
     }
 
     // ── Settings ──────────────────────────────────────
@@ -219,11 +222,19 @@ class TwellerFlow2_Storage {
 
     /** This gallery's folder in the bucket, made once: "<shoot code>-<16 random hex>". */
     public static function gallery_dir( $session_id, $session_code ) {
-        $opt = self::OPT_DIR . (int) $session_id;
+        return self::session_dir( self::OPT_DIR . (int) $session_id, 'galleries/', $session_code );
+    }
+
+    /** The same for a session's culling photos, in a folder of their own. */
+    public static function culling_dir( $session_id, $session_code ) {
+        return self::session_dir( self::OPT_DIR . 'cull_' . (int) $session_id, 'culling/', $session_code );
+    }
+
+    private static function session_dir( $opt, $root, $session_code ) {
         $dir = (string) get_option( $opt, '' );
         if ( $dir === '' ) {
             $code = preg_replace( '/[^A-Za-z0-9\-]/', '', (string) $session_code );
-            $dir  = 'galleries/' . ( $code !== '' ? $code . '-' : '' ) . bin2hex( random_bytes( 8 ) );
+            $dir  = $root . ( $code !== '' ? $code . '-' : '' ) . bin2hex( random_bytes( 8 ) );
             add_option( $opt, $dir, '', false );
             $dir = (string) get_option( $opt, $dir );   // another request may have won the race
         }
@@ -317,7 +328,17 @@ class TwellerFlow2_Storage {
      * Returns [ status, headers, body, error ].
      */
     private static function request( $method, $key, array $o = array() ) {
-        $res = array( 'status' => 0, 'headers' => array(), 'body' => '', 'error' => '' );
+        $res = self::send( $method, $key, $o );
+        // A connection kept from the last photo may have been closed meanwhile.
+        if ( $res['dropped'] && ! isset( $o['sink'] ) ) $res = self::send( $method, $key, $o, true );
+        return $res;
+    }
+
+    private static $curl      = null;    // kept open between requests: no new handshake per photo
+    private static $curl_busy = false;
+
+    private static function send( $method, $key, array $o, $fresh = false ) {
+        $res = array( 'status' => 0, 'headers' => array(), 'body' => '', 'error' => '', 'dropped' => false );
         if ( ! function_exists( 'curl_init' ) ) { $res['error'] = 'PHP cURL is not available on this server.'; return $res; }
 
         list( $scheme, $host, $path ) = self::locate( $key );
@@ -334,7 +355,18 @@ class TwellerFlow2_Storage {
         $cq  = self::canonical_query( $query );
         $url = $scheme . '://' . $host . $path . ( $cq !== '' ? '?' . $cq : '' );
 
-        $ch = curl_init( $url );
+        $shared = ! self::$curl_busy;
+        if ( $shared ) {
+            $reused = self::$curl !== null && ! $fresh;
+            if ( ! $reused ) self::$curl = curl_init();
+            $ch = self::$curl;
+            curl_reset( $ch );
+            self::$curl_busy = true;
+        } else {
+            $reused = false;
+            $ch = curl_init();
+        }
+        curl_setopt( $ch, CURLOPT_URL, $url );
         $fh = null;
         curl_setopt( $ch, CURLOPT_CUSTOMREQUEST, $method );
         curl_setopt( $ch, CURLOPT_HTTPHEADER, $send );
@@ -375,8 +407,17 @@ class TwellerFlow2_Storage {
 
         $ok = curl_exec( $ch );
         $res['status'] = $status ?: (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
-        if ( $ok === false ) $res['error'] = curl_error( $ch );
-        curl_close( $ch );
+        if ( $ok === false ) {
+            $res['error']   = curl_error( $ch );
+            // 52, 55, 56, 65: closed before answering, or while sending.
+            $res['dropped'] = $reused && ! $status && in_array( curl_errno( $ch ), array( 52, 55, 56, 65 ), true );
+        }
+        if ( $shared ) {
+            curl_reset( $ch );   // let go of the callbacks and file; the connection stays
+            self::$curl_busy = false;
+        } else {
+            curl_close( $ch );
+        }
         if ( $fh ) fclose( $fh );
         return $res;
     }
@@ -553,16 +594,84 @@ class TwellerFlow2_Storage {
         return array( 'ok' => true, 'freed' => $freed, 'error' => '' );
     }
 
-    /** Photos still on the server, oldest first, skipping ones that keep failing. */
+    /**
+     * The same for one culling photo. It gets a new address every time it is
+     * sent, so a replaced photo is never shown from a browser's cache.
+     */
+    public static function push_proof( $proof ) {
+        global $wpdb;
+        $table = $wpdb->prefix . TwellerFlow2_Culling::TABLE_PROOFS;
+        $dir   = TwellerFlow2_Culling::get_proof_dir( $proof->session_code );
+        $orig  = $dir . '/' . $proof->filename;
+        $thumb = $dir . '/thumbs/' . $proof->filename;
+        $no    = function ( $why ) { return array( 'ok' => false, 'freed' => 0, 'error' => $why ); };
+
+        if ( ! is_file( $orig ) ) {
+            $n = $wpdb->query( $wpdb->prepare( "UPDATE $table SET storage = 'missing' WHERE id = %d AND storage = 'local' AND uploaded_at <=> %s", $proof->id, $proof->uploaded_at ) );
+            return $no( $n ? 'missing' : 'skipped' );
+        }
+        if ( ! is_file( $thumb ) ) {
+            wp_mkdir_p( dirname( $thumb ) );
+            TwellerFlow2_Culling::create_thumbnail( $orig, $thumb, 600 );
+        }
+
+        $size = (int) filesize( $orig );
+        $info = pathinfo( $proof->filename );
+        $key  = self::culling_dir( $proof->session_id, $proof->session_code ) . '/' . $info['filename'] . '-' . bin2hex( random_bytes( 4 ) ) . '.' . ( $info['extension'] ?? 'jpg' );
+        $keys = array( $key, self::thumb_key( $key ) );
+
+        $put = self::put_file( $orig, $key );
+        if ( is_wp_error( $put ) ) return $no( $put->get_error_message() );
+        $put = is_file( $thumb ) ? self::put_file( $thumb, $keys[1] ) : new WP_Error( 'thumb', 'Could not make a small copy of ' . $proof->filename . '. Kept on the server.' );
+        $h   = is_wp_error( $put ) ? $put : self::head( $key );
+        if ( ! is_wp_error( $h ) && ( ! $h['exists'] || ( $h['size'] >= 0 && $h['size'] !== $size ) ) ) {
+            $h = new WP_Error( 'storage_match', 'The bucket copy of ' . $proof->filename . ' did not match. Kept on the server.' );
+        }
+        if ( is_wp_error( $h ) ) {
+            self::delete_many( $keys );
+            return $no( $h->get_error_message() );
+        }
+
+        // Only if it is still the same photo: not deleted or replaced while it was being sent.
+        clearstatcache();
+        $mine = is_file( $orig ) && (int) filesize( $orig ) === $size && $wpdb->query( $wpdb->prepare(
+            "UPDATE $table SET storage = 's3', remote_key = %s, file_size = %d WHERE id = %d AND storage = 'local' AND uploaded_at <=> %s",
+            $key, $size, $proof->id, $proof->uploaded_at
+        ) );
+        if ( ! $mine ) {
+            self::delete_many( $keys );
+            return $no( 'skipped' );
+        }
+        if ( ! empty( $proof->remote_key ) ) self::delete_many( array( $proof->remote_key, self::thumb_key( $proof->remote_key ) ) );
+
+        $freed = $size + (int) filesize( $thumb );
+        @unlink( $orig );
+        @unlink( $thumb );
+        return array( 'ok' => true, 'freed' => $freed, 'error' => '' );
+    }
+
+    /** Where failed attempts are counted for a row from pending_rows(). */
+    private static function fail_key( $row ) {
+        return ( ( $row->kind ?? '' ) === 'proof' ? 'p' : '' ) . $row->id;
+    }
+
+    /** Photos still on the server, galleries first, oldest first, skipping ones that keep failing. */
     private static function pending_rows( $limit ) {
         global $wpdb;
-        $table = $wpdb->prefix . 'tweller_gallery_photos';
-        $fails = array_keys( array_filter( (array) get_option( self::OPT_FAILS, array() ), function ( $n ) { return $n >= self::MAX_FAILS; } ) );
-        $skip  = $fails ? ' AND id NOT IN (' . implode( ',', array_map( 'intval', $fails ) ) . ')' : '';
-        return (array) $wpdb->get_results( $wpdb->prepare(
-            "SELECT * FROM $table WHERE storage = 'local'$skip AND ( uploaded_at IS NULL OR uploaded_at < %s ) ORDER BY id ASC LIMIT %d",
-            self::fresh_cutoff(), $limit
-        ) );
+        $skip = array( 'photo' => array(), 'proof' => array() );
+        foreach ( (array) get_option( self::OPT_FAILS, array() ) as $k => $n ) {
+            if ( $n >= self::MAX_FAILS ) $skip[ strpos( (string) $k, 'p' ) === 0 ? 'proof' : 'photo' ][] = (int) ltrim( (string) $k, 'p' );
+        }
+        $out = array();
+        foreach ( array( 'photo' => 'tweller_gallery_photos', 'proof' => TwellerFlow2_Culling::TABLE_PROOFS ) as $kind => $name ) {
+            if ( count( $out ) >= $limit ) break;
+            $not = $skip[ $kind ] ? ' AND id NOT IN (' . implode( ',', $skip[ $kind ] ) . ')' : '';
+            $out = array_merge( $out, (array) $wpdb->get_results( $wpdb->prepare(
+                "SELECT *, '$kind' AS kind FROM {$wpdb->prefix}$name WHERE storage = 'local'$not AND ( uploaded_at IS NULL OR uploaded_at < %s ) ORDER BY id ASC LIMIT %d",
+                self::fresh_cutoff(), $limit - count( $out )
+            ) ) );
+        }
+        return $out;
     }
 
     /**
@@ -574,17 +683,20 @@ class TwellerFlow2_Storage {
         return wp_date( 'Y-m-d H:i:s', time() - self::FRESH );
     }
 
+    /** Gallery and culling photos together; the same for culling alone under 'culling'. */
     public static function counts() {
         global $wpdb;
-        $table = $wpdb->prefix . 'tweller_gallery_photos';
-        $rows  = (array) $wpdb->get_results( "SELECT storage, COUNT(*) AS n, SUM(file_size) AS bytes FROM $table GROUP BY storage" );
-        $out   = array( 'local' => 0, 's3' => 0, 'missing' => 0, 's3_bytes' => 0, 'stuck' => 0, 'recent' => 0 );
-        foreach ( $rows as $r ) {
-            $k = $r->storage ?: 'local';
-            $out[ $k ] = (int) $r->n;
-            if ( $k === 's3' ) $out['s3_bytes'] = (float) $r->bytes;
+        $out = array( 'local' => 0, 's3' => 0, 'missing' => 0, 's3_bytes' => 0, 'stuck' => 0, 'recent' => 0, 'culling' => array( 'local' => 0, 's3' => 0 ) );
+        foreach ( array( 'tweller_gallery_photos', TwellerFlow2_Culling::TABLE_PROOFS ) as $name ) {
+            $table = $wpdb->prefix . $name;
+            foreach ( (array) $wpdb->get_results( "SELECT storage, COUNT(*) AS n, SUM(file_size) AS bytes FROM $table GROUP BY storage" ) as $r ) {
+                $k = $r->storage ?: 'local';
+                $out[ $k ] = ( $out[ $k ] ?? 0 ) + (int) $r->n;
+                if ( $k === 's3' ) $out['s3_bytes'] += (float) $r->bytes;
+                if ( $name !== 'tweller_gallery_photos' && isset( $out['culling'][ $k ] ) ) $out['culling'][ $k ] = (int) $r->n;
+            }
+            $out['recent'] += (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE storage = 'local' AND uploaded_at >= %s", self::fresh_cutoff() ) );
         }
-        $out['recent'] = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE storage = 'local' AND uploaded_at >= %s", self::fresh_cutoff() ) );
         $out['stuck'] = count( array_filter( (array) get_option( self::OPT_FAILS, array() ), function ( $n ) { return $n >= self::MAX_FAILS; } ) );
         return $out;
     }
@@ -611,13 +723,13 @@ class TwellerFlow2_Storage {
                 if ( microtime( true ) - $start >= $seconds ) break;
                 // Pause takes effect between photos, not at the end of the batch.
                 if ( self::paused() ) { $sum['paused'] = true; break 2; }
-                $r = self::push_photo( $p );
+                $r = $p->kind === 'proof' ? self::push_proof( $p ) : self::push_photo( $p );
                 if ( $r['ok'] ) {
                     $sum['moved']++;
                     $sum['freed'] += $r['freed'];
-                    unset( $fails[ $p->id ] );
+                    unset( $fails[ self::fail_key( $p ) ] );
                 } elseif ( $r['error'] !== 'missing' && $r['error'] !== 'skipped' ) {
-                    $fails[ $p->id ] = (int) ( $fails[ $p->id ] ?? 0 ) + 1;
+                    $fails[ self::fail_key( $p ) ] = (int) ( $fails[ self::fail_key( $p ) ] ?? 0 ) + 1;
                     $sum['errors'][] = $r['error'];
                     $errors_this_round++;
                 }
@@ -702,6 +814,45 @@ class TwellerFlow2_Storage {
         ) );
     }
 
+    // ── The app ───────────────────────────────────────
+
+    public static function register_routes() {
+        $auth = array( 'TwellerFlow2_Photo_Automation', 'verify_api_key' );
+        register_rest_route( 'tweller-flow-2/v1', '/automation/storage', array(
+            array( 'methods' => 'GET', 'callback' => array( __CLASS__, 'rest_status' ), 'permission_callback' => $auth ),
+            array( 'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_action' ), 'permission_callback' => $auth ),
+        ) );
+    }
+
+    /** The Photo Storage page's numbers. Never the keys. */
+    public static function rest_status() {
+        $s  = self::settings();
+        $st = (array) get_option( self::OPT_STATUS, array() );
+        return rest_ensure_response( array(
+            'ok'         => true,
+            'active'     => self::active(),
+            'provider'   => self::providers()[ $s['provider'] ] ?? '',
+            'bucket'     => $s['bucket'],
+            'auto_move'  => ! empty( $s['auto_move'] ),
+            'paused'     => (bool) self::paused(),
+            'counts'     => self::counts(),
+            'free'       => class_exists( 'TwellerFlow2_Storage_Guard' ) ? TwellerFlow2_Storage_Guard::free_bytes() : null,
+            'last_run'   => (int) ( $st['last_run'] ?? 0 ),
+            'last_error' => (string) ( $st['last_error'] ?? '' ),
+        ) );
+    }
+
+    /** do = move (a short batch), pause, resume or retry (stuck photos). */
+    public static function rest_action( $request ) {
+        $do  = sanitize_key( (string) $request->get_param( 'do' ) );
+        $run = null;
+        if ( $do === 'pause' || $do === 'resume' ) self::set_paused( $do === 'pause' );
+        elseif ( $do === 'retry' ) self::retry_stuck();
+        elseif ( $do === 'move' ) $run = self::move_batch( 8 );
+        else return new WP_Error( 'bad_action', 'Unknown action.', array( 'status' => 400 ) );
+        return rest_ensure_response( array( 'run' => $run ) + self::rest_status()->get_data() );
+    }
+
     // ── Connection test ───────────────────────────────
 
     /**
@@ -742,6 +893,7 @@ class TwellerFlow2_Storage {
     public static function maybe_upgrade() {
         if ( get_option( self::DB_OPT ) === self::DB_VERSION ) return;
         TwellerFlow2_Gallery::create_table();   // adds storage, remote_key, file_size, crc32
+        TwellerFlow2_Culling::create_tables();  // the same for culling photos
         update_option( self::DB_OPT, self::DB_VERSION );
     }
 

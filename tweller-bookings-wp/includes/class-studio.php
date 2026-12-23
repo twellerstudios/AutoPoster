@@ -503,8 +503,7 @@ class TwellerFlow2_Studio {
         }
         if ( $existing && ! $replace ) {
             if ( $flags !== null ) $wpdb->update( $table, array( 'flags' => $flags ), array( 'id' => $existing->id ) );
-            $url = TwellerFlow2_Culling::get_proof_url( $code );
-            return rest_ensure_response( array( 'ok' => true, 'duplicate' => true, 'proof_id' => (int) $existing->id, 'frame' => $frame, 'thumb_url' => $url . '/thumbs/' . $existing->filename ) );
+            return rest_ensure_response( array( 'ok' => true, 'duplicate' => true, 'proof_id' => (int) $existing->id, 'frame' => $frame, 'thumb_url' => TwellerFlow2_Culling::proof_urls( $code, $existing )['thumb_url'] ) );
         }
 
         if ( ! $file ) return new WP_Error( 'no_file', 'No photo file was sent.', array( 'status' => 400 ) );
@@ -530,8 +529,10 @@ class TwellerFlow2_Studio {
         $dest     = $dir . '/' . $filename;
         if ( ! $existing ) {
             $i = 1;
-            while ( file_exists( $dest ) ) { $filename = sanitize_file_name( $frame . '-' . $i++ . '.' . $ext ); $dest = $dir . '/' . $filename; }
+            while ( file_exists( $dest ) || TwellerFlow2_Culling::name_taken( $session->id, $filename ) ) { $filename = sanitize_file_name( $frame . '-' . $i++ . '.' . $ext ); $dest = $dir . '/' . $filename; }
         }
+        // A background move of the old photo must not carry off the new one.
+        if ( $existing ) $wpdb->update( $table, array( 'uploaded_at' => current_time( 'mysql' ) ), array( 'id' => $existing->id ) );
         if ( ! move_uploaded_file( $file['tmp_name'], $dest ) && ! @rename( $file['tmp_name'], $dest ) ) {
             return new WP_Error( 'move_failed', 'The website could not save the file (disk full or permissions).', array( 'status' => 500 ) );
         }
@@ -540,7 +541,8 @@ class TwellerFlow2_Studio {
 
         $original = $raw_name !== '' ? $raw_name : sanitize_file_name( $file['name'] );
         if ( $existing ) {
-            $data = array( 'original_filename' => $original, 'uploaded_at' => current_time( 'mysql' ) );
+            // The bucket copy of the old photo goes once the new one has replaced it.
+            $data = array( 'original_filename' => $original, 'uploaded_at' => current_time( 'mysql' ), 'storage' => 'local' );
             if ( $flags !== null ) $data['flags'] = $flags;
             $wpdb->update( $table, $data, array( 'id' => $existing->id ) );
             $proof_id = (int) $existing->id;
@@ -559,8 +561,9 @@ class TwellerFlow2_Studio {
             $proof_id = (int) $wpdb->insert_id;
             if ( ! $proof_id ) return new WP_Error( 'db_error', 'The website could not record the proof.', array( 'status' => 500 ) );
         }
-        $url = TwellerFlow2_Culling::get_proof_url( $code );
-        return rest_ensure_response( array( 'ok' => true, 'duplicate' => false, 'replaced' => (bool) $existing, 'proof_id' => $proof_id, 'frame' => $frame, 'thumb_url' => $url . '/thumbs/' . $filename ) );
+        $stored = TwellerFlow2_Culling::to_bucket( $proof_id );
+        $thumb  = TwellerFlow2_Culling::proof_urls( $code, TwellerFlow2_Culling::get_proof( $proof_id ) )['thumb_url'];
+        return rest_ensure_response( array( 'ok' => true, 'stored' => $stored, 'duplicate' => false, 'replaced' => (bool) $existing, 'proof_id' => $proof_id, 'frame' => $frame, 'thumb_url' => $thumb ) );
     }
 
     /** Open the portal. notify=1 emails the client the link (default on). */

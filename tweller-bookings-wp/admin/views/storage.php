@@ -1,5 +1,5 @@
 <?php
-/** Photo Storage — galleries in a storage bucket instead of on the server's disk. */
+/** Photo Storage — galleries and culling photos in a storage bucket instead of on the server's disk. */
 if ( ! defined( 'ABSPATH' ) ) exit;
 
 $S        = 'TwellerFlow2_Storage';
@@ -33,7 +33,7 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
             </ul>
             <?php $all_ok = ! in_array( false, array_map( function ( $s ) { return (bool) $s[0]; }, $test ), true ); ?>
             <p class="tf2-muted" style="margin:8px 0 0;"><?php echo $all_ok
-                ? ( $settings['enabled'] ? 'All good — new gallery uploads now go to the bucket.' : 'All good. Tick "Send new gallery uploads to the bucket" and save to start using it.' )
+                ? ( $settings['enabled'] ? 'All good — new gallery and culling uploads now go to the bucket.' : 'All good. Tick "Send new gallery and culling uploads to the bucket" and save to start using it.' )
                 : 'Fix the item marked ✗ and test again. Nothing has been moved.'; ?></p>
         </div>
     <?php endif; ?>
@@ -47,6 +47,8 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
             <div><div class="tf2-st-num" id="tf2-st-free"><?php echo $free !== null ? esc_html( $human( $free ) ) : '—'; ?></div><div class="tf2-muted">free on the server</div></div>
         </div>
         <div class="tf2-st-bar" aria-hidden="true"><span id="tf2-st-fill" style="width:<?php echo (int) $pct; ?>%"></span></div>
+
+        <p class="tf2-muted" style="margin:10px 0 0;">Culling photos: <strong id="tf2-st-c-s3"><?php echo (int) $counts['culling']['s3']; ?></strong> in the bucket, <strong id="tf2-st-c-local"><?php echo (int) $counts['culling']['local']; ?></strong> still on the server. The rest are gallery photos.</p>
 
         <?php if ( $counts['missing'] ) : ?>
             <p class="tf2-muted" style="margin:8px 0 0;"><?php echo (int) $counts['missing']; ?> photo(s) were already missing from the server, so there was nothing to move.</p>
@@ -67,9 +69,9 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
                 <?php if ( $counts['stuck'] ) : ?><button type="button" class="tf2-btn tf2-btn--secondary" id="tf2-st-retry">Try the <?php echo (int) $counts['stuck']; ?> stuck photo(s) again</button><?php endif; ?>
             </div>
             <p class="tf2-muted" id="tf2-st-msg" style="margin:8px 0 0;"></p>
-            <p class="tf2-muted" style="margin:8px 0 0;">Each photo is checked in the bucket before the server copy is deleted, so pausing, closing this page or updating the plugin never loses a photo. Galleries keep working the whole time, and new uploads always go straight to the bucket.</p>
+            <p class="tf2-muted" style="margin:8px 0 0;">Each photo is checked in the bucket before the server copy is deleted, so pausing, closing this page or updating the plugin never loses a photo. Galleries and photo selection keep working the whole time, and new uploads always go straight to the bucket.</p>
         <?php elseif ( $S::active() ) : ?>
-            <p class="tf2-muted" style="margin:10px 0 0;">Every gallery photo is in the bucket. New uploads go straight there.</p>
+            <p class="tf2-muted" style="margin:10px 0 0;">Every gallery and culling photo is in the bucket. New uploads go straight there.</p>
         <?php endif; ?>
     </div>
 
@@ -109,8 +111,8 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
                 <input type="text" name="public_url" id="tf2-st-public" value="<?php echo esc_attr( $settings['public_url'] ); ?>" placeholder="https://photos.twellerstudios.com">
                 <span class="tf2-muted">Leave blank to start: photos load through signed links that work straight away with a private bucket. Fill this in once the address is set up (guide below).</span></div>
 
-            <label style="display:flex; gap:8px; align-items:center; margin:14px 0 8px;"><input type="checkbox" name="enabled" value="1" <?php checked( ! empty( $settings['enabled'] ) ); ?>> <strong>Send new gallery uploads to the bucket</strong></label>
-            <label style="display:flex; gap:8px; align-items:center; margin:0 0 16px;"><input type="checkbox" name="auto_move" value="1" <?php checked( ! empty( $settings['auto_move'] ) ); ?>> Move older galleries over in the background</label>
+            <label style="display:flex; gap:8px; align-items:center; margin:14px 0 8px;"><input type="checkbox" name="enabled" value="1" <?php checked( ! empty( $settings['enabled'] ) ); ?>> <strong>Send new gallery and culling uploads to the bucket</strong></label>
+            <label style="display:flex; gap:8px; align-items:center; margin:0 0 16px;"><input type="checkbox" name="auto_move" value="1" <?php checked( ! empty( $settings['auto_move'] ) ); ?>> Move older galleries and culling photos over in the background</label>
 
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button class="tf2-btn tf2-btn--primary" name="tf2_storage_action" value="save_test">Save &amp; test connection</button>
@@ -128,6 +130,7 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
             <summary>Backblaze B2</summary>
             <ol>
                 <li><strong>Buckets → Create a Bucket.</strong> Name: e.g. <code>tweller-galleries</code>. Files in bucket: <strong>Private</strong>. Object Lock: <strong>Disable</strong>.</li>
+                <li>On the bucket's card, open <strong>Lifecycle Settings</strong> and choose <strong>Keep only the last version of the file</strong>. Otherwise Backblaze keeps, and charges for, photos you delete here.</li>
                 <li>Copy the bucket's <strong>Endpoint</strong> (e.g. <code>s3.us-east-005.backblazeb2.com</code>) into <em>Endpoint</em> above.</li>
                 <li><strong>Application Keys → Add a New Application Key.</strong> Name <code>tweller-website</code>, access to <strong>that bucket only</strong>, <strong>Read and Write</strong>. Paste the <em>keyID</em> and <em>applicationKey</em> above — the applicationKey is shown only once.</li>
                 <li><strong>Billing:</strong> add a card, or uploads stop at the free 10 GB.</li>
@@ -264,6 +267,8 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
         left = c.local;
         document.getElementById('tf2-st-s3').textContent = c.s3;
         document.getElementById('tf2-st-local').textContent = c.local;
+        document.getElementById('tf2-st-c-s3').textContent = c.culling.s3;
+        document.getElementById('tf2-st-c-local').textContent = c.culling.local;
         if (free !== undefined) document.getElementById('tf2-st-free').textContent = human(free);
         var tot = c.s3 + c.local;
         document.getElementById('tf2-st-fill').style.width = (tot ? Math.floor(100 * c.s3 / tot) : 0) + '%';
@@ -286,7 +291,7 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
             if (run.errors && run.errors.length && !run.moved) return stop('idle', 'Stopped: ' + run.errors[run.errors.length - 1], true);
             if (c.local > 0 && (run.moved > 0 || run.busy)) {
                 render('running');
-                msg.textContent = 'You can leave this page — the rest keeps moving in the background' + (AUTO ? '' : ' only if "Move older galleries over in the background" is ticked') + ', just more slowly.';
+                msg.textContent = 'You can leave this page — the rest keeps moving in the background' + (AUTO ? '' : ' only if "Move older galleries and culling photos over in the background" is ticked') + ', just more slowly.';
                 setTimeout(function () { if (running) step(false); }, run.busy ? 4000 : 200);
             } else if (c.local === 0) {
                 stop('idle', 'Done — every photo is in the bucket.');

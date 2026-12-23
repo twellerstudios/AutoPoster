@@ -500,7 +500,7 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                 visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'culling' end },
                 f:static_text { title = '', width = 120 },
                 f:static_text {
-                    title = 'Proofs are compressed and watermarked by the website automatically.\nThe client sees them in the selection portal — never in the final gallery.',
+                    title = 'Proofs are compressed and watermarked by the website, then kept in your photo storage.\nThe client sees them in the selection portal — never in the final gallery.',
                     text_color = LrColor( 0.5, 0.5, 0.5 ),
                     height_in_lines = 2,
                 },
@@ -649,6 +649,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
 
     local uploadedCount = 0
     local failedCount   = 0
+    local onServerCount = 0   -- reached the website but not its photo storage yet
     local photoIndex    = 0
     local firstError    = nil
 
@@ -776,6 +777,9 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
 
                     if respBody and jsonBool( respBody, "ok" ) then
                         uploadedCount = uploadedCount + 1
+                        if jsonValue( respBody, "stored" ) == "server" then
+                            onServerCount = onServerCount + 1
+                        end
                         log( "Uploaded: " .. fileName )
                     else
                         failedCount = failedCount + 1
@@ -891,6 +895,16 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
         end
     else
         summary = nPhotos - failedCount .. " photos exported to this computer."
+    end
+
+    -- Only worth saying when the website keeps its photos in a storage bucket.
+    if onServerCount > 0 then
+        local storage = LrHttp.get( base .. "/automation/storage?api_key=" .. urlencode( apiKey ), {
+            { field = "Authorization", value = "Bearer " .. apiKey },
+        }, 30 )
+        if storage and jsonBool( storage, "active" ) then
+            summary = summary .. "\n\nOn the website for now: " .. onServerCount .. ". The photo storage could not be reached, so these will move there later."
+        end
     end
 
     if localSessionDir then

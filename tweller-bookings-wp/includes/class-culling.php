@@ -23,6 +23,7 @@ class TwellerFlow2_Culling {
     const PROOF_QUALITY  = 60;
 
     public static function init() {
+        add_action( 'tweller_flow_2_session_deleted', array( __CLASS__, 'on_session_deleted' ) );
         add_action( 'rest_api_init', array( __CLASS__, 'register_rest_routes' ) );
         add_shortcode( 'tweller_culling', array( __CLASS__, 'render_shortcode' ) );
     }
@@ -170,7 +171,11 @@ class TwellerFlow2_Culling {
             flags varchar(60) NOT NULL DEFAULT '',
             sort_order int DEFAULT 0,
             uploaded_at datetime DEFAULT CURRENT_TIMESTAMP,
+            storage varchar(10) NOT NULL DEFAULT 'local',
+            remote_key varchar(255) NOT NULL DEFAULT '',
+            file_size bigint(20) unsigned NOT NULL DEFAULT 0,
             PRIMARY KEY (id),
+            KEY storage (storage),
             KEY session_id (session_id),
             KEY session_code (session_code),
             KEY session_frame (session_id,frame)
@@ -251,7 +256,7 @@ class TwellerFlow2_Culling {
 
         // Avoid overwrites
         $i = 1;
-        while ( file_exists( $dest ) ) {
+        while ( file_exists( $dest ) || self::name_taken( $session->id, $filename ) ) {
             $info = pathinfo( $filename );
             $filename = $info['filename'] . '-' . $i . '.' . $info['extension'];
             $dest = $proof_dir . '/' . $filename;
@@ -286,10 +291,13 @@ class TwellerFlow2_Culling {
             'uploaded_at'       => current_time( 'mysql' ),
         ));
 
+        $proof_id = (int) $wpdb->insert_id;
+
         return rest_ensure_response( array(
             'ok'       => true,
-            'proof_id' => $wpdb->insert_id,
+            'proof_id' => $proof_id,
             'filename' => $filename,
+            'stored'   => self::to_bucket( $proof_id ),
         ));
     }
 
@@ -302,14 +310,15 @@ class TwellerFlow2_Culling {
         return $token && TwellerFlow2_Gallery::verify_token( $session->id, $token );
     }
 
-    private static function proof_payload( $proof, $proof_url ) {
+    private static function proof_payload( $proof, $code ) {
+        $urls  = self::proof_urls( $code, $proof );
         $flags = TwellerFlow2_Studio::proof_flags( $proof );
         return array(
             'id'           => (int) $proof->id,
             'filename'     => $proof->filename,
             'frame'        => TwellerFlow2_Studio::proof_frame( $proof ),
-            'thumb_url'    => $proof_url . '/thumbs/' . $proof->filename,
-            'url'          => $proof_url . '/' . $proof->filename,
+            'thumb_url'    => $urls['thumb_url'],
+            'url'          => $urls['url'],
             'studio_pick'  => in_array( 'studio_pick', $flags, true ),
             'client_heart' => in_array( 'client_heart', $flags, true ),
         );
@@ -348,10 +357,9 @@ class TwellerFlow2_Culling {
         $pricing   = TwellerFlow2_Studio::pricing( $session );
 
         $proofs    = self::get_proofs( $session->id );
-        $proof_url = self::get_proof_url( $code );
         $proof_list = array();
         foreach ( $proofs as $proof ) {
-            $proof_list[] = self::proof_payload( $proof, $proof_url );
+            $proof_list[] = self::proof_payload( $proof, $code );
         }
 
         // Selection order matters (first N are the included ones), so keep it.
@@ -1052,6 +1060,64 @@ class TwellerFlow2_Culling {
         return $upload_dir['basedir'] . '/' . self::UPLOAD_SUBDIR . '/' . $session_code;
     }
 
+    // ── Where the files are ───────────────────────────
+
+    public static function get_proof( $id ) {
+        global $wpdb;
+        return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$wpdb->prefix}" . self::TABLE_PROOFS . ' WHERE id = %d', $id ) );
+    }
+
+    /** Is this file name already used in the session? (Photos in the bucket are no longer on disk.) */
+    public static function name_taken( $session_id, $filename ) {
+        global $wpdb;
+        return (bool) $wpdb->get_var( $wpdb->prepare( "SELECT id FROM {$wpdb->prefix}" . self::TABLE_PROOFS . ' WHERE session_id = %d AND filename = %s LIMIT 1', $session_id, $filename ) );
+    }
+
+    /**
+     * Send a photo that has just arrived to the storage bucket and free the
+     * server copy. If the bucket can't be reached it stays here, works as
+     * usual, and moves in the background. Returns 'bucket' or 'server'.
+     */
+    public static function to_bucket( $proof_id ) {
+        if ( ! class_exists( 'TwellerFlow2_Storage' ) || ! TwellerFlow2_Storage::active() ) return 'server';
+        $proof = self::get_proof( $proof_id );
+        $push  = $proof ? TwellerFlow2_Storage::push_proof( $proof ) : array();
+        return ! empty( $push['ok'] ) ? 'bucket' : 'server';
+    }
+
+    /** Full-size and small addresses for a proof row, wherever it is stored. */
+    public static function proof_urls( $session_code, $proof ) {
+        if ( TwellerFlow2_Gallery::in_bucket( $proof ) ) {
+            return array(
+                'url'       => TwellerFlow2_Storage::url( $proof->remote_key ),
+                'thumb_url' => TwellerFlow2_Storage::url( TwellerFlow2_Storage::thumb_key( $proof->remote_key ) ),
+            );
+        }
+        $base = self::get_proof_url( $session_code );
+        return array( 'url' => $base . '/' . $proof->filename, 'thumb_url' => $base . '/thumbs/' . $proof->filename );
+    }
+
+    /** A deleted client's culling photos go too, or they would sit in the bucket unseen. */
+    public static function on_session_deleted( $session_id ) {
+        global $wpdb;
+        $proofs = self::get_proofs( $session_id );
+        if ( ! $proofs ) return;
+        $wpdb->delete( $wpdb->prefix . self::TABLE_PROOFS, array( 'session_id' => $session_id ) );
+        self::delete_proof_files( $proofs );
+    }
+
+    /** Remove proofs' files from the server and the bucket. */
+    public static function delete_proof_files( $proofs ) {
+        $keys = array();
+        foreach ( (array) $proofs as $p ) {
+            $dir = self::get_proof_dir( $p->session_code );
+            @unlink( $dir . '/' . $p->filename );
+            @unlink( $dir . '/thumbs/' . $p->filename );
+            if ( ! empty( $p->remote_key ) ) array_push( $keys, $p->remote_key, TwellerFlow2_Storage::thumb_key( $p->remote_key ) );
+        }
+        if ( $keys && TwellerFlow2_Storage::configured() ) TwellerFlow2_Storage::delete_many( $keys );
+    }
+
     public static function get_proof_url( $session_code ) {
         $upload_dir = wp_upload_dir();
         return $upload_dir['baseurl'] . '/' . self::UPLOAD_SUBDIR . '/' . $session_code;
@@ -1232,7 +1298,7 @@ class TwellerFlow2_Culling {
         $dest     = $proof_dir . '/' . $filename;
 
         $i = 1;
-        while ( file_exists( $dest ) ) {
+        while ( file_exists( $dest ) || self::name_taken( $session->id, $filename ) ) {
             $info     = pathinfo( $filename );
             $filename = $info['filename'] . '-' . $i . '.' . $info['extension'];
             $dest     = $proof_dir . '/' . $filename;
@@ -1264,14 +1330,17 @@ class TwellerFlow2_Culling {
             'uploaded_at'       => current_time( 'mysql' ),
         ));
 
-        $proof_url = self::get_proof_url( $code );
+        $proof_id = (int) $wpdb->insert_id;
+        $stored   = self::to_bucket( $proof_id );
+        $urls     = self::proof_urls( $code, self::get_proof( $proof_id ) );
 
         return rest_ensure_response( array(
             'ok'        => true,
-            'proof_id'  => $wpdb->insert_id,
+            'proof_id'  => $proof_id,
             'filename'  => $filename,
-            'thumb_url' => $proof_url . '/thumbs/' . $filename,
-            'url'       => $proof_url . '/' . $filename,
+            'thumb_url' => $urls['thumb_url'],
+            'url'       => $urls['url'],
+            'stored'    => $stored,
         ));
     }
 
@@ -1285,15 +1354,15 @@ class TwellerFlow2_Culling {
         }
 
         $proofs    = self::get_proofs( $session->id );
-        $proof_url = self::get_proof_url( $code );
         $list      = array();
 
         foreach ( $proofs as $p ) {
+            $urls   = self::proof_urls( $code, $p );
             $list[] = array(
                 'id'        => $p->id,
                 'filename'  => $p->filename,
-                'thumb_url' => $proof_url . '/thumbs/' . $p->filename,
-                'url'       => $proof_url . '/' . $p->filename,
+                'thumb_url' => $urls['thumb_url'],
+                'url'       => $urls['url'],
             );
         }
 
@@ -1324,7 +1393,6 @@ class TwellerFlow2_Culling {
 
         $proofs     = self::get_proofs( $session->id );
         $selections = self::get_selections( $session->id );
-        $proof_url  = self::get_proof_url( $code );
 
         // Build map of selected proof IDs with their star ratings
         $selected_map = array();
@@ -1342,12 +1410,13 @@ class TwellerFlow2_Culling {
         foreach ( $proofs as $p ) {
             $is_selected = isset( $selected_map[ $p->id ] );
             $star_rating = $selected_map[ $p->id ] ?? null;
+            $urls        = self::proof_urls( $code, $p );
 
             $list[] = array(
                 'id'            => $p->id,
                 'filename'      => $p->filename,
-                'thumb_url'     => $proof_url . '/thumbs/' . $p->filename,
-                'url'           => $proof_url . '/' . $p->filename,
+                'thumb_url'     => $urls['thumb_url'],
+                'url'           => $urls['url'],
                 'selected'      => $is_selected,
                 'star_rating'   => $star_rating,
                 'is_extra'      => $is_selected && $star_rating === 2,
@@ -1378,13 +1447,8 @@ class TwellerFlow2_Culling {
         }
 
         // Delete files
-        $proof_dir = self::get_proof_dir( $proof->session_code );
-        $file_path = $proof_dir . '/' . $proof->filename;
-        $thumb     = $proof_dir . '/thumbs/' . $proof->filename;
-        if ( file_exists( $file_path ) ) unlink( $file_path );
-        if ( file_exists( $thumb ) ) unlink( $thumb );
-
         $wpdb->delete( $table, array( 'id' => $proof_id ) );
+        self::delete_proof_files( array( $proof ) );
 
         // Last proof gone -> the round is over; reset so a re-upload starts fresh
         if ( self::count_proofs( $proof->session_id ) === 0 ) {
@@ -1413,19 +1477,11 @@ class TwellerFlow2_Culling {
         $sel_table   = $wpdb->prefix . self::TABLE_SELECTIONS;
 
         $proofs  = self::get_proofs( $session->id );
-        $deleted = 0;
-
-        $proof_dir = self::get_proof_dir( $code );
-        foreach ( $proofs as $proof ) {
-            $file_path = $proof_dir . '/' . $proof->filename;
-            $thumb     = $proof_dir . '/thumbs/' . $proof->filename;
-            if ( file_exists( $file_path ) ) @unlink( $file_path );
-            if ( file_exists( $thumb ) ) @unlink( $thumb );
-            $deleted++;
-        }
+        $deleted = count( $proofs );
 
         $wpdb->delete( $proof_table, array( 'session_id' => $session->id ) );
         $wpdb->delete( $sel_table, array( 'session_id' => $session->id ) );
+        self::delete_proof_files( $proofs );
 
         delete_option( 'tweller_culling_submitted_' . $session->id );
         delete_option( 'tweller_culling_ready_' . $session->id );

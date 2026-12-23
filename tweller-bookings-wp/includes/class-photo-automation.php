@@ -146,6 +146,7 @@ class TwellerFlow2_Photo_Automation {
 
         // Culling proofs + selections + flags
         if ( class_exists( 'TwellerFlow2_Culling' ) ) {
+            TwellerFlow2_Culling::delete_proof_files( TwellerFlow2_Culling::get_proofs( $session->id ) );
             self::delete_dir( TwellerFlow2_Culling::get_proof_dir( $code ) );
             $wpdb->delete( $wpdb->prefix . 'tweller_culling_proofs', array( 'session_id' => $session->id ) );
             $wpdb->delete( $wpdb->prefix . 'tweller_culling_selections', array( 'session_id' => $session->id ) );

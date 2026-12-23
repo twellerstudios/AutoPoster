@@ -546,7 +546,7 @@ a { color: var(--gold-deep); text-decoration: none; }
     position: fixed;
     left: 16px; right: 16px;
     bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px);
-    z-index: 50;
+    z-index: 200;
     background: var(--black);
     color: #fff;
     border-left: 3px solid var(--gold);

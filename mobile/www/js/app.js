@@ -565,8 +565,15 @@
         shareLink('Tweller Studios gift cards', 'Give a Tweller Studios photo session as a gift:', url, 'Gift card link');
     }
 
+    // The phone's own share menu (WhatsApp, Messages, email…). The installed
+    // app has it only through the plugin: its web view has no navigator.share.
     function shareLink(title, text, url, what) {
-        if (navigator.share) {
+        var Share = isNativeApp() && capPlugin('Share');
+        if (Share) {
+            Share.share({ title: title, text: text + (url && text.indexOf(url) === -1 ? ' ' + url : ''), dialogTitle: title }).catch(function (e) {
+                if (!/cancel/i.test(String(e && e.message))) copyText(url, what + ' copied. Paste it where you like.');
+            });
+        } else if (navigator.share) {
             navigator.share({ title: title, text: text, url: url }).catch(function () {});
         } else if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(url).then(function () {
@@ -909,6 +916,25 @@
 
     function openWhatsApp(phone, text) {
         openExternal('https://wa.me/' + waNumber(phone) + (text ? '?text=' + encodeURIComponent(text) : ''));
+    }
+
+    /**
+     * WhatsApp with a message but nobody chosen yet: it asks who to send it to.
+     * wa.me needs a number to open the app reliably, so use WhatsApp's own
+     * address, and the share menu if that did not bring WhatsApp up.
+     */
+    function whatsAppAnyone(title, text, url, what) {
+        if (!isNativeApp()) return openExternal('https://wa.me/?text=' + encodeURIComponent(text));
+        var left = false;
+        function gone() { left = true; }
+        document.addEventListener('visibilitychange', gone, { once: true });
+        window.addEventListener('blur', gone, { once: true });
+        openExternal('whatsapp://send?text=' + encodeURIComponent(text));
+        setTimeout(function () {
+            document.removeEventListener('visibilitychange', gone);
+            window.removeEventListener('blur', gone);
+            if (!left && !document.hidden) shareLink(title, text, url, what);
+        }, 1500);
     }
 
     function buildWhatsApp(d) {
@@ -2370,7 +2396,7 @@
         veil.addEventListener('click', close);
         buttons.forEach(function (b) {
             var btn = el('<button class="btn ' + (b.cls || 'btn--ghost') + '">' + b.label + '</button>');
-            btn.addEventListener('click', function () { close(); if (b.fn) b.fn(); });
+            btn.addEventListener('click', function () { if (!b.keep) close(); if (b.fn) b.fn(); });
             sh.appendChild(btn);
         });
         document.body.appendChild(veil);
@@ -4847,9 +4873,12 @@
 
         function linkSheet(r) {
             var text = 'Hi ' + r.name + ', here is your link to the Tweller Studios social media portal. Choose your password and you can start picking photos: ' + r.link;
+            var title = 'Portal link for ' + r.name;
+            // Stays open, so the link is still here if one way of sending fails.
             sheet((r.emailed ? 'Link emailed to ' : 'Email failed. Send the link to ') + r.name, [
-                { label: WA_ICON + 'Send on WhatsApp', cls: 'btn--wa', fn: function () { openExternal('https://wa.me/?text=' + encodeURIComponent(text)); } },
-                { label: 'Copy link', fn: function () { copyText(r.link, 'Link copied. It works for 7 days.'); } },
+                { label: WA_ICON + 'Send on WhatsApp', cls: 'btn--wa', keep: true, fn: function () { whatsAppAnyone(title, text, r.link, 'Link'); } },
+                { label: 'Share another way', cls: 'btn--dark', keep: true, fn: function () { shareLink(title, text, r.link, 'Link'); } },
+                { label: 'Copy link', keep: true, fn: function () { copyText(r.link, 'Link copied. It works for 7 days.'); } },
                 { label: 'Done' }
             ]);
         }
@@ -4861,7 +4890,7 @@
                 '<span class="row__meta">' + esc(p.email) + '<br>' + (p.seen ? 'Last visit ' + esc(fmtStamp(p.seen)) : (p.joined ? 'Joined' : 'Has not signed in yet')) + '</span></span><span class="row__chev">' + ICONS.chev + '</span></button>');
             row.addEventListener('click', function () {
                 sheet(p.name, [
-                    { label: p.joined ? 'Send a new password link' : 'Send the link again', cls: 'btn--dark', fn: function () {
+                    { label: p.joined ? 'Send a new password link' : 'Share their sign-in link', cls: 'btn--dark', fn: function () {
                         TwellerApi.portalPost('/people/' + p.id + '/invite').then(linkSheet).catch(failed);
                     } },
                     { label: 'Remove from the portal', cls: 'btn--danger', fn: function () {
@@ -4875,7 +4904,7 @@
         });
         var add = el('<form class="portal-add"><div class="field"><label for="pp-name">Name</label><input type="text" id="pp-name" required></div>' +
             '<div class="field"><label for="pp-email">Email</label><input type="email" id="pp-email" required></div>' +
-            '<button class="btn">Add and send their link</button><p class="hint">They get an email to choose their own password. You can send the link on WhatsApp too.</p></form>');
+            '<button class="btn">Add and send their link</button><p class="hint">They get an email to choose their own password. You can also send the link on WhatsApp. If you need it later, tap their name.</p></form>');
         add.addEventListener('submit', async function (e) {
             e.preventDefault();
             var b = add.querySelector('button');

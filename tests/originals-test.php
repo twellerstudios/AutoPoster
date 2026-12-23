@@ -23,7 +23,7 @@ function jpg( $w, $h, $shade = 255 ) { $i = imagecreatetruecolor( $w, $h ); imag
 function send( $path, $file, $name, $f = array() ) { return http( 'POST', $path, $f + array( 'photo' => new CURLFile( $file, 'image/jpeg', $name ) ) ); }
 function fresh( $n, $stage = 'delivered' ) {
     global $big; static $i = 0; $i++;
-    $r = TwellerFlow2_Session::create( array( 'client_name' => "Client $i", 'client_email' => "c$i@example.test", 'package_type' => 'mini', 'session_date' => '2026-12-1' . $i ) );
+    $r = TwellerFlow2_Session::create( array( 'client_name' => "Client $i " . wp_generate_password( 6, false ), 'client_email' => "c$i@example.test", 'package_type' => 'mini', 'session_date' => '2026-12-1' . $i ) );
     $s = TwellerFlow2_Session::get( is_array( $r ) ? $r['id'] : $r );
     $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->prefix . 'tweller_sessions', array( 'current_stage' => $stage ), array( 'id' => $s->id ) );
     for ( $k = 1; $k <= $n; $k++ ) send( "/originals/$s->tracking_code/preview", $big, "DSC_$k.jpg", array( 'original_filename' => "DSC_$k.NEF", 'source_id' => "U$i-$k" ) );

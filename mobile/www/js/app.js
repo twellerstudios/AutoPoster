@@ -21,7 +21,7 @@
             wifiOnly: localStorage.getItem('tb_wifi_only') !== '0'
         },
         clients: [],          // cached full session list
-        clientFilter: { search: '', stage: '' },
+        clientFilter: { search: '', stage: '_albums', type: '' },
         uploading: false,
         pendingApps: 0        // print-partner applications waiting on a decision
     };
@@ -354,9 +354,9 @@
         wrap.appendChild(qa);
 
         // The app is newer than the website: say so, rather than hide things
-        if (!isStale && !data.originals) {
+        if (!isStale && !data.session_types) {
             wrap.appendChild(el('<div class="card card--warn"><div class="card__title">Update your website plugin</div>' +
-                '<p class="hint">Your website has an older Tweller Bookings plugin. Albums, rescheduling and white background sets need version 3.84.0 or later. In WordPress: Plugins › Add New › Upload.</p></div>'));
+                '<p class="hint">Your website has an older Tweller Bookings plugin. Some of this app needs version 3.85.0 or later. In WordPress: Plugins › Add New › Upload.</p></div>'));
         }
 
         // Waiting for a new date — stays here until one is set
@@ -439,6 +439,7 @@
             tile.addEventListener('click', function () {
                 state.clientFilter.stage = tile.getAttribute('data-filter');
                 state.clientFilter.search = '';
+                state.clientFilter.type = '';
                 renderRoot('clients');
             });
         });
@@ -467,7 +468,7 @@
         // Sent albums — the latest work, as pictures
         var sent = el('<div class="card card--bleed" style="display:none;"><div class="card__title"><span>Albums</span><button class="link">See all</button></div><div class="album-strip"></div></div>');
         sent.querySelector('.link').addEventListener('click', function () {
-            state.clientFilter = { search: '', stage: '_albums' };
+            state.clientFilter = { search: '', stage: '_albums', type: '' };
             renderRoot('clients');
         });
         loadAlbums(function (albums) {
@@ -486,27 +487,41 @@
         // Ready to post — recent galleries the client lets us share
         if ((data.social_ready || []).length) {
             var rp = el('<div class="card"><div class="card__title">Ready to post</div></div>');
-            data.social_ready.slice(0, 5).forEach(function (g) {
+            rp.classList.add('card--bleed');
+            var reel = el('<div class="post-strip"></div>');
+            data.social_ready.forEach(function (g) {
                 var left = g.remaining === null ? 'Post as many as you like' : g.remaining + ' left to post';
                 var row = el(
-                    '<div class="row">' +
-                        '<span class="avatar avatar--sm">' + esc(initials(g.client_name)) + '</span>' +
-                        '<span class="row__body"><div class="row__name">' + esc(g.client_name) + '</div>' +
-                        '<div class="row__meta">' + esc((g.session_type ? g.session_type + ' · ' : '') + left) + '</div></span>' +
-                        '<span class="row__chev">' + ICONS.chev + '</span>' +
-                    '</div>'
+                    '<button class="post"><span class="post__pics"></span>' +
+                        '<strong>' + esc(g.client_name) + '</strong>' +
+                        '<span class="post__meta">' + esc(g.session_type || (g.session_date ? fmtDateShort(g.session_date) : 'Session')) + '</span>' +
+                        '<span class="pill pill--gold">' + esc(left) + '</span></button>'
                 );
+                // An older website sends no pictures here; the album list has some.
+                var album = (state.albums || TwellerApi.cachedAlbums()).filter(function (a) { return a.tracking_code === g.tracking_code; })[0];
+                var pics = (g.photos || (album && album.photos) || []).slice(0, 3), box = row.querySelector('.post__pics');
+                box.className += ' post__pics--' + pics.length;
+                pics.forEach(function (p) {
+                    var c = el('<span></span>');
+                    Faces.fill(c, [p]);
+                    box.appendChild(c);
+                });
+                if (!pics.length) box.textContent = initials(g.client_name);
                 // Always the client's account first, opened at "Posting" —
                 // the photo picker is one tap further, from there.
                 row.addEventListener('click', function () { openSession(g.tracking_code, 'post'); });
-                rp.appendChild(row);
+                reel.appendChild(row);
             });
+            rp.appendChild(reel);
             wrap.appendChild(rp);
         }
 
 
         var all = el('<button class="btn btn--ghost">View all clients</button>');
-        all.addEventListener('click', function () { renderRoot('clients'); });
+        all.addEventListener('click', function () {
+            state.clientFilter = { search: '', stage: '', type: '' };
+            renderRoot('clients');
+        });
         wrap.appendChild(all);
 
         view.innerHTML = '';
@@ -566,9 +581,9 @@
     // ═════════════════════════════════════════════════════════════
 
     var STAGE_FILTERS = [
-        { key: '',          label: 'All' },
-        { key: '_active',   label: 'Active' },
         { key: '_albums',   label: 'Albums' },
+        { key: '',          label: 'All clients' },
+        { key: '_active',   label: 'Active' },
         { key: '_resched',  label: 'Needs new date' },
         { key: 'booked',    label: 'Reserved' },
         { key: 'confirmed', label: 'Confirmed' },
@@ -643,49 +658,93 @@
         });
         wrap.appendChild(chips);
 
+        // Session types, from what has actually been booked, busiest first
+        var typeRow = el('<div class="chips chips--types" role="group" aria-label="Session type"></div>');
+        var typeKey = null;
+        function typeOf(s) { return (s.shoot && s.shoot.type) || '_none'; }
+        function paintTypes() {
+            var n = {}, seen = {};
+            (state.albums || []).concat(state.clients).forEach(function (s) {
+                if (seen[s.tracking_code]) return;
+                seen[s.tracking_code] = 1;
+                n[typeOf(s)] = (n[typeOf(s)] || 0) + 1;
+            });
+            var types = Object.keys(n).filter(function (t) { return t !== '_none'; })
+                .sort(function (a, b) { return n[b] - n[a] || a.localeCompare(b); });
+            if (types.length && n._none) types.push('_none');
+            if (f.type && types.indexOf(f.type) === -1) f.type = '';
+            var key = types.join('|') + '#' + f.type;
+            if (key === typeKey) return;
+            typeKey = key;
+            typeRow.innerHTML = '';
+            typeRow.style.display = types.length ? '' : 'none';
+            [''].concat(types).forEach(function (t) {
+                var c = el('<button class="chip' + (f.type === t ? ' chip--gold' : '') + '" aria-pressed="' + (f.type === t) + '">' +
+                    esc(t === '' ? 'All types' : (t === '_none' ? 'No type set' : t)) + '</button>');
+                c.addEventListener('click', function () {
+                    var x = typeRow.scrollLeft;
+                    f.type = t;
+                    paintList();
+                    typeRow.scrollLeft = x;
+                });
+                typeRow.appendChild(c);
+            });
+        }
+        wrap.appendChild(typeRow);
+
         var listCard = el('<div class="card" id="client-list"></div>');
-        wrap.appendChild(listCard);
         var albumGrid = el('<div class="album-grid"></div>');
         wrap.appendChild(albumGrid);
+        wrap.appendChild(listCard);
 
         // Finished shoots are shown as pictures rather than rows.
         function isAlbums() { return ['_albums', 'uploaded', 'delivered'].indexOf(f.stage) !== -1; }
         loadAlbums(function () { if (albumGrid._ready && isAlbums()) paintList(); });
 
         function paintList() {
-            var q = (f.search || '').toLowerCase();
-            var rows = state.clients.filter(function (s) {
-                if (f.stage === '_editing') {
-                    if (EDITING_KEYS.indexOf(s.current_stage) === -1) return false;
-                } else if (f.stage === '_albums') {
-                    if (s.current_stage !== 'uploaded' && s.current_stage !== 'delivered') return false;
-                } else if (f.stage === '_resched') {
-                    if (!s.needs_date || s.current_stage === 'cancelled') return false;
-                } else if (f.stage === '_active') {
-                    if (s.current_stage === 'delivered' || s.current_stage === 'cancelled') return false;
-                } else if (f.stage && s.current_stage !== f.stage) return false;
-                if (!q) return true;
-                return (s.client_name || '').toLowerCase().indexOf(q) !== -1 ||
-                       (s.client_email || '').toLowerCase().indexOf(q) !== -1 ||
-                       (s.tracking_code || '').toLowerCase().indexOf(q) !== -1;
-            });
+            paintTypes();
+            var q = (f.search || '').trim().toLowerCase();
+            var albums = {};
+            (state.albums || []).forEach(function (a) { albums[a.tracking_code] = a; });
+            function inStage(s) {
+                var st = s.current_stage;
+                if (f.stage === '_editing') return EDITING_KEYS.indexOf(st) !== -1;
+                if (f.stage === '_albums') return !!albums[s.tracking_code] || st === 'uploaded' || st === 'delivered';
+                if (f.stage === '_resched') return !!s.needs_date && st !== 'cancelled';
+                if (f.stage === '_active') return st !== 'delivered' && st !== 'cancelled';
+                return !f.stage || st === f.stage;
+            }
+            function matches(s) {
+                if (f.type && typeOf(s) !== f.type) return false;
+                return !q || [s.client_name, s.client_email, s.tracking_code].some(function (v) { return (v || '').toLowerCase().indexOf(q) !== -1; });
+            }
+            // Searching from Albums looks through every client: whoever has no
+            // album yet is listed under the pictures.
+            var wide = q && f.stage === '_albums';
+            var rows = state.clients.filter(function (s) { return matches(s) && (wide || inStage(s)); });
 
             listCard.innerHTML = '';
             albumGrid.innerHTML = '';
             albumGrid._ready = true;
-            listCard.style.display = rows.length && isAlbums() ? 'none' : '';
-            if (!rows.length) {
-                listCard.appendChild(el('<p class="empty">' + (f.stage === '_resched' ? 'Nobody is waiting for a new date.' : 'No sessions match.') + '</p>'));
-                return;
-            }
             if (isAlbums()) {
-                var covers = {};
-                (state.albums || []).forEach(function (a) { covers[a.tracking_code] = a; });
-                rows.forEach(function (s) {
-                    var t = albumTile(covers[s.tracking_code] || s);
-                    t.addEventListener('click', function () { openSession(s.tracking_code); });
+                var have = {};
+                rows.forEach(function (s) { have[s.tracking_code] = s; });
+                // Album order comes from the website: most recently delivered first.
+                var tiles = (state.albums || []).filter(function (a) {
+                    return have[a.tracking_code] || (matches(a) && inStage(a));
+                });
+                var rest = rows.filter(function (s) { return !albums[s.tracking_code]; });
+                tiles.concat(rest.filter(inStage)).forEach(function (a) {
+                    var t = albumTile(a);
+                    t.addEventListener('click', function () { openSession(a.tracking_code); });
                     albumGrid.appendChild(t);
                 });
+                rows = rest.filter(function (s) { return !inStage(s); });
+                listCard.style.display = rows.length || !albumGrid.children.length ? '' : 'none';
+                if (!rows.length && albumGrid.children.length) return;
+            } else listCard.style.display = '';
+            if (!rows.length) {
+                listCard.appendChild(el('<p class="empty">' + (f.stage === '_resched' ? 'Nobody is waiting for a new date.' : (isAlbums() && !q ? 'No albums here yet.' : 'No sessions match.')) + '</p>'));
                 return;
             }
             rows.forEach(function (s) {
@@ -755,6 +814,26 @@
             '<div class="shoot__what"><div class="shoot__type">' + esc(sh.type || sh.package) + '</div>' +
             '<div class="shoot__pkg">' + esc([sh.type ? sh.package : ''].concat(facts).filter(Boolean).join(' · ')) + '</div></div>'
         ));
+        var types = (state.overview || (TwellerApi.cachedOverview() || {}).data || {}).session_types || [];
+        if (types.length) {
+            var setType = el('<button class="link shoot__set">' + (sh.type ? 'Change session type' : 'Set session type') + '</button>');
+            setType.addEventListener('click', function () {
+                sheet('Session type', types.map(function (t) {
+                    return { label: esc(t.name), cls: t.name === sh.type ? 'btn--dark' : 'btn--ghost', fn: async function () {
+                        try {
+                            await TwellerApi.updateSession(s.tracking_code, { session_type: t.key });
+                            // Lists already on the phone show it straight away
+                            state.clients.concat(state.albums || []).forEach(function (x) {
+                                if (x.tracking_code === s.tracking_code && x.shoot) x.shoot.type = t.name;
+                            });
+                            toast('Session type set to ' + t.name + '.');
+                            if (card.isConnected) renderSession(s.tracking_code);
+                        } catch (e) { toast('Could not save: ' + e.message, 5000); }
+                    } };
+                }).concat([{ label: 'Cancel' }]));
+            });
+            card.appendChild(setType);
+        }
         if (b && (b.extras.length || b.free_pending || b.custom)) {
             var more = el('<div class="shoot__more"></div>');
             b.extras.forEach(function (x) {
@@ -933,13 +1012,16 @@
     // ═════════════════════════════════════════════════════════════
 
     function albumTile(a) {
+        var on = a.album_date ? fmtDateShort(String(a.album_date).slice(0, 10)) : '';
+        var stage = a.current_stage === 'uploaded' ? 'Uploaded, not sent' : stageMeta(a.current_stage).label;
         var t = el(
             '<button class="album">' +
-                '<span class="album__pic"></span>' +
+                '<span class="album__frame"><span class="album__pic"></span>' +
                 '<span class="album__cap"><strong>' + esc(a.client_name) + '</strong>' +
                 '<span>' + esc([a.shoot && (a.shoot.type || a.shoot.package), a.session_date ? fmtDateShort(a.session_date) : ''].filter(Boolean).join(' · ')) + '</span></span>' +
-                (a.photo_count ? '<span class="album__n">' + a.photo_count + '</span>' : '') +
-                (a.current_stage === 'uploaded' ? '<span class="album__flag">Not sent yet</span>' : '') +
+                (a.photo_count ? '<span class="album__n">' + a.photo_count + '</span>' : '') + '</span>' +
+                '<span class="album__tag"><span class="pill pill--' + (a.current_stage === 'uploaded' ? 'gold' : stageMeta(a.current_stage).pill) + '">' + esc(stage) + '</span>' +
+                (on && a.current_stage === 'delivered' ? '<span>' + esc(on) + '</span>' : '') + '</span>' +
             '</button>'
         );
         if ((a.photos || []).length) Faces.fill(t.querySelector('.album__pic'), a.photos, a.focus);
@@ -2900,7 +2982,7 @@
 
     function renderNewBooking() {
         var ov = state.overview || (TwellerApi.cachedOverview() || {}).data || {};
-        var packages = ov.packages || [];
+        var packages = ov.packages || [], types = ov.session_types || [];
 
         view.innerHTML = '';
         var screen = el('<div class="screen"></div>');
@@ -2920,6 +3002,9 @@
                 '<div class="field"><label>Client name *</label><input type="text" id="nb-name" autocomplete="name"></div>' +
                 '<div class="field"><label>Email</label><input type="email" id="nb-email" autocomplete="email"></div>' +
                 '<div class="field"><label>Phone</label><input type="tel" id="nb-phone" autocomplete="tel"></div>' +
+                (types.length ? '<div class="field"><label for="nb-type">Session type</label><select id="nb-type"><option value="">Choose…</option>' + types.map(function (t) {
+                    return '<option value="' + esc(t.key) + '">' + esc(t.name) + '</option>';
+                }).join('') + '</select></div>' : '') +
                 '<div class="field"><label>Package</label><select id="nb-pkg">' + pkgOptions + '</select></div>' +
                 '<div class="field"><label>Date *</label><input type="date" id="nb-date" value="' + new Date().toISOString().slice(0, 10) + '"></div>' +
                 '<div class="field"><label>Time</label><input type="time" id="nb-time"></div>' +
@@ -2959,6 +3044,7 @@
                     client_name: name,
                     client_email: form.querySelector('#nb-email').value.trim(),
                     client_phone: form.querySelector('#nb-phone').value.trim(),
+                    session_type: types.length ? form.querySelector('#nb-type').value : '',
                     package_type: form.querySelector('#nb-pkg').value,
                     session_date: form.querySelector('#nb-date').value,
                     session_time: form.querySelector('#nb-time').value,

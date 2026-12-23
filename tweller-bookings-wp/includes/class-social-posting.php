@@ -117,11 +117,12 @@ class TwellerFlow2_Social_Posting {
             $out[] = array(
                 'tracking_code' => $s->tracking_code,
                 'client_name'   => $s->client_name,
-                'session_type'  => TwellerFlow2_Session::session_type_label( $s ),
+                'session_type'  => TwellerFlow2_Photo_Automation::shoot_info( $s )['type'],
                 'session_date'  => $s->session_date,
                 'label'         => $info['label'],
                 'remaining'     => $info['remaining'],
                 'posted'        => count( $info['posted'] ),
+                'photos'        => TwellerFlow2_Photo_Automation::postable_pictures( $s, $info['posted'] ),
             );
             if ( count( $out ) >= $limit ) break;
         }

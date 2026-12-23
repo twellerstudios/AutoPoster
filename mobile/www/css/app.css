@@ -886,15 +886,16 @@ a { color: var(--gold-deep); text-decoration: none; }
 
 /* ── Albums ────────────────────────────────────────────────── */
 
-.album { position: relative; display: block; width: 100%; aspect-ratio: 4 / 5; border-radius: var(--radius); overflow: hidden; background: var(--black); text-align: left; }
+.album { display: block; width: 100%; padding: 0; background: none; text-align: left; }
+.album__frame { position: relative; display: block; aspect-ratio: 4 / 5; border-radius: var(--radius); overflow: hidden; background: var(--black); }
+.album__tag { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 2px 6px; font-size: 12.5px; color: var(--ink-3); }
 .album__pic { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--gold); font-size: 30px; font-weight: 800; }
 .album__pic img { width: 100%; height: 100%; object-fit: cover; }
 .album__cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 12px 11px; color: #fff; background: linear-gradient(transparent, rgba(16,16,16,0.85)); }
 .album__cap strong { display: block; font-size: 15px; line-height: 1.25; }
 .album__cap span { display: block; font-size: 12.5px; opacity: 0.88; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.album__n, .album__flag { position: absolute; top: 9px; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
+.album__n { position: absolute; top: 9px; font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; }
 .album__n { right: 9px; background: rgba(16,16,16,0.68); color: #fff; }
-.album__flag { left: 9px; background: var(--gold); color: var(--black); }
 .album-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .album-strip { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding: 16px; }
 .album-strip::-webkit-scrollbar { display: none; }
@@ -936,3 +937,20 @@ a { color: var(--gold-deep); text-decoration: none; }
 .og-p img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .og-p span { position: absolute; left: 5px; top: 5px; padding: 4px 8px; border-radius: 99px; background: var(--black); color: #fff; font-size: 11.5px; font-weight: 700; }
 .q-item__err { color: var(--red); font-size: 12px; white-space: normal; }
+
+/* ── Session types + Ready to post ─────────────────────────── */
+.chips--types { margin-top: -2px; }
+.chip--gold { background: var(--gold); border-color: var(--gold); color: var(--black); }
+.shoot__set { display: block; min-height: 44px; margin: -6px 0 6px; padding: 0 16px; text-align: left; font-size: 13.5px; font-weight: 600; color: var(--gold-deep); }
+.post-strip { display: flex; gap: 12px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 2px; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding: 16px; }
+.post-strip::-webkit-scrollbar { display: none; }
+.post { flex: 0 0 min(78%, 300px); padding: 0; background: none; text-align: left; scroll-snap-align: start; }
+.post__pics { display: grid; gap: 3px; aspect-ratio: 5 / 4; border-radius: var(--radius); overflow: hidden; background: var(--black); color: var(--gold); font-size: 30px; font-weight: 800; }
+.post__pics--0 { place-items: center; }
+.post__pics--2 { grid-template-columns: 1fr 1fr; }
+.post__pics--3 { grid-template: 1fr 1fr / 2fr 1fr; }
+.post__pics--3 > span:first-child { grid-row: 1 / 3; }
+.post__pics > span { position: relative; overflow: hidden; min-width: 0; min-height: 0; }
+.post__pics img { position: absolute; width: 100%; height: 100%; object-fit: cover; display: block; }
+.post strong { display: block; margin-top: 10px; font-size: 15.5px; }
+.post__meta { display: block; margin: 1px 0 7px; font-size: 13px; color: var(--ink-3); }

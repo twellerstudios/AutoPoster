@@ -353,6 +353,7 @@ class TwellerFlow2_Photo_Automation {
             'gift_card_url' => ( class_exists( 'TwellerFlow2_Gift_Cards' ) && TwellerFlow2_Gift_Cards::selling() ) ? TwellerFlow2_Gift_Cards::page_url() : '',
             'social_ready'  => class_exists( 'TwellerFlow2_Social_Posting' ) ? TwellerFlow2_Social_Posting::ready_list() : array(),
             'packages'      => self::get_packages_list(),
+            'session_types' => self::session_types_list(),
         ));
     }
 
@@ -363,7 +364,7 @@ class TwellerFlow2_Photo_Automation {
         $key = (string) $session->package_type;
         $pkg = $packages[ $key ] ?? array();
         return array(
-            'type'     => TwellerFlow2_Session::session_type_label( $session ),
+            'type'     => self::type_name( $session ),
             'package'  => $pkg['name'] ?? ucwords( str_replace( '_', ' ', $key ) ),
             'minutes'  => (int) ( $pkg['duration'] ?? 0 ),
             'images'   => (int) ( $pkg['images'] ?? 0 ),
@@ -396,44 +397,99 @@ class TwellerFlow2_Photo_Automation {
     }
 
     /**
-     * Galleries that are ready or sent, newest shoot first. When the studio
-     * picked a cover, that is the only candidate; otherwise the first few
-     * photos go along and the app shows the one with the clearest faces.
+     * Every album with photos in it, most recently delivered (or, until then,
+     * uploaded) first. When the studio picked a cover, that is the only
+     * candidate; otherwise the first few photos go along and the app shows
+     * the one with the clearest faces.
      */
     public static function rest_albums( $request ) {
         global $wpdb;
         if ( ! class_exists( 'TwellerFlow2_Gallery' ) ) return rest_ensure_response( array( 'ok' => true, 'albums' => array() ) );
-        $table  = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
-        $photos = $wpdb->prefix . 'tweller_gallery_photos';
-        $counts = array();
-        foreach ( (array) $wpdb->get_results( "SELECT session_id, COUNT(*) AS n FROM $photos GROUP BY session_id" ) as $r ) {
-            $counts[ (int) $r->session_id ] = (int) $r->n;
-        }
-        $rows = $wpdb->get_results( "SELECT * FROM $table WHERE current_stage IN ('uploaded','delivered') ORDER BY session_date DESC, id DESC LIMIT 300" );
-        $out  = array();
+        $table   = $wpdb->prefix . TWELLER_FLOW_2_TABLE_SESSIONS;
+        $history = $wpdb->prefix . TWELLER_FLOW_2_TABLE_STAGE_HISTORY;
+        $photos  = $wpdb->prefix . 'tweller_gallery_photos';
+        // The first "delivered" entry: later ones are notes on a delivered shoot.
+        // Bought originals are added afterwards and must not count as a new upload.
+        $rows = $wpdb->get_results( "SELECT s.*, g.n AS gallery_n, g.uploaded AS gallery_at,
+                ( SELECT MIN( h.timestamp ) FROM $history h WHERE h.session_id = s.id AND h.stage = 'delivered' ) AS delivered_at
+            FROM $table s
+            JOIN ( SELECT session_id, COUNT(*) AS n, MAX( CASE WHEN category = 'originals' THEN NULL ELSE uploaded_at END ) AS uploaded FROM $photos GROUP BY session_id ) g ON g.session_id = s.id
+            WHERE s.current_stage <> 'cancelled'" );
         foreach ( (array) $rows as $s ) {
-            $n = $counts[ (int) $s->id ] ?? 0;
-            if ( ! $n ) continue;
-            $cover_id = (int) get_option( 'tweller_gallery_cover_' . $s->id, 0 );
-            $picked   = $cover_id ? $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE id = %d AND session_id = %d", $cover_id, $s->id ) ) : array();
-            if ( ! $picked ) {
-                $picked = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE session_id = %d ORDER BY sort_order ASC LIMIT 6", $s->id ) );
-            }
-            $pos = array_map( 'floatval', explode( ',', (string) get_option( 'tweller_gallery_cover_pos_' . $s->id, '' ) ) );
+            $s->is_sent = $s->current_stage === 'delivered';
+            $s->when    = (string) ( ( $s->is_sent ? $s->delivered_at : '' ) ?: ( $s->gallery_at ?: $s->session_date ) );
+        }
+        usort( $rows, function ( $a, $b ) { return strcmp( $b->when, $a->when ) ?: (int) $b->id - (int) $a->id; } );
+
+        $out = array();
+        foreach ( array_slice( $rows, 0, 300 ) as $s ) {
             $out[] = array(
                 'tracking_code' => $s->tracking_code,
                 'client_name'   => $s->client_name,
                 'session_date'  => $s->session_date,
                 'current_stage' => $s->current_stage,
-                'photo_count'   => $n,
+                'photo_count'   => (int) $s->gallery_n,
                 'shoot'         => self::shoot_info( $s ),
-                'focus'         => count( $pos ) === 2 ? array( 'x' => $pos[0], 'y' => $pos[1] ) : null,
-                'photos'        => array_map( function ( $p ) use ( $s ) {
-                    return array( 'id' => (int) $p->id, 'thumb' => TwellerFlow2_Gallery::photo_urls( $s->tracking_code, $p )['thumb_url'] );
-                }, $picked ),
-            );
+                'album_date'    => $s->when,
+            ) + self::album_pictures( $s );
         }
         return rest_ensure_response( array( 'ok' => true, 'albums' => $out ) );
+    }
+
+    /** Cover candidates for an album (only the studio's pick, if there is one), and its focus point. */
+    public static function album_pictures( $s ) {
+        global $wpdb;
+        $photos   = $wpdb->prefix . 'tweller_gallery_photos';
+        $cover_id = (int) get_option( 'tweller_gallery_cover_' . $s->id, 0 );
+        $picked   = $cover_id ? $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE id = %d AND session_id = %d", $cover_id, $s->id ) ) : array();
+        if ( ! $picked ) {
+            $picked = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $photos WHERE session_id = %d ORDER BY sort_order ASC LIMIT 6", $s->id ) );
+        }
+        $pos = array_map( 'floatval', explode( ',', (string) get_option( 'tweller_gallery_cover_pos_' . $s->id, '' ) ) );
+        return array(
+            'focus'  => count( $pos ) === 2 ? array( 'x' => $pos[0], 'y' => $pos[1] ) : null,
+            'photos' => self::thumbs( $s, $picked ),
+        );
+    }
+
+    private static function thumbs( $s, $rows ) {
+        return array_map( function ( $p ) use ( $s ) {
+            return array( 'id' => (int) $p->id, 'thumb' => TwellerFlow2_Gallery::photo_urls( $s->tracking_code, $p )['thumb_url'] );
+        }, (array) $rows );
+    }
+
+    /** Photos to show on the app's Ready to post card: not posted yet, the cover first. */
+    public static function postable_pictures( $s, $posted ) {
+        global $wpdb;
+        $rows = (array) $wpdb->get_results( $wpdb->prepare(
+            "SELECT * FROM {$wpdb->prefix}tweller_gallery_photos WHERE session_id = %d ORDER BY ( id = %d ) DESC, sort_order ASC LIMIT 60",
+            $s->id, (int) get_option( 'tweller_gallery_cover_' . $s->id, 0 )
+        ) );
+        $rows = array_filter( $rows, function ( $p ) use ( $posted ) { return ! in_array( (int) $p->id, $posted, true ); } );
+        return self::thumbs( $s, array_slice( array_values( $rows ), 0, 5 ) );
+    }
+
+    /** Session types for the app's pickers: key and name. */
+    public static function session_types_list() {
+        $out = array();
+        foreach ( (array) get_option( 'tweller_flow_2_session_types', array() ) as $key => $t ) {
+            $out[] = array( 'key' => (string) $key, 'name' => $t['name'] ?? ucwords( str_replace( '_', ' ', (string) $key ) ) );
+        }
+        return $out;
+    }
+
+    /**
+     * The session type, or, where none was recorded, the only type its package
+     * can be booked under (a Christmas Mini is always a Christmas session).
+     */
+    private static function type_name( $session ) {
+        $name = TwellerFlow2_Session::session_type_label( $session );
+        if ( $name !== '' ) return $name;
+        $hits = array();
+        foreach ( (array) get_option( 'tweller_flow_2_session_types', array() ) as $key => $t ) {
+            if ( in_array( (string) $session->package_type, (array) ( $t['allowed_packages'] ?? array() ), true ) ) $hits[] = $key;
+        }
+        return count( $hits ) === 1 ? TwellerFlow2_Session::session_type_label( (string) $hits[0] ) : '';
     }
 
     /** Packages as a flat list for the app's New Booking form. */
@@ -627,6 +683,16 @@ class TwellerFlow2_Photo_Automation {
         if ( $notes !== null ) {
             $update['notes'] = sanitize_textarea_field( $notes );
             $changed[] = 'notes';
+        }
+
+        $type = $request->get_param( 'session_type' );
+        if ( $type !== null ) {
+            $type = sanitize_key( $type );
+            if ( ! in_array( $type, array_column( self::session_types_list(), 'key' ), true ) ) {
+                return new WP_Error( 'bad_type', 'Unknown session type', array( 'status' => 400 ) );
+            }
+            $update['session_type'] = $type;
+            $changed[] = 'session type: ' . TwellerFlow2_Session::session_type_label( $type );
         }
 
         // Reschedule. Session::update() fires tweller_flow_2_session_updated
@@ -877,6 +943,7 @@ class TwellerFlow2_Photo_Automation {
             'client_email'       => $client_email,
             'client_phone'       => $client_phone,
             'package_type'       => $package_type,
+            'session_type'       => sanitize_key( (string) $request->get_param( 'session_type' ) ),
             'session_date'       => $session_date,
             'session_time'       => $session_time,
             'location'           => $location,

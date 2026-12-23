@@ -9,6 +9,7 @@ $left  = function ( $info ) { return $info['limit'] === null ? 'No limit' : ( $i
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="only light"><meta name="darkreader-lock">
 <meta name="robots" content="noindex, nofollow"><title>Social media portal | Tweller Studios</title>
 <link rel="stylesheet" href="<?php echo esc_url( $css ); ?>">
 </head>
@@ -78,7 +79,7 @@ else : $type = TwellerFlow2_Photo_Automation::shoot_info( $s )['type']; ?>
     <?php endforeach; ?>
     </div>
     <div class="bar" id="bar"><span id="count" role="status">Nothing picked yet</span><button class="btn" id="get" disabled>Download</button></div>
-    <dialog id="viewer" aria-label="Photo"><img alt=""><div class="viewer__bar"><button data-go="-1" aria-label="Previous photo">‹</button><button class="btn" id="viewer-pick">Pick this photo</button><button data-go="1" aria-label="Next photo">›</button></div><button class="viewer__x" aria-label="Close">×</button></dialog>
+    <div id="viewer" role="dialog" aria-modal="true" aria-label="Photo" hidden><div class="viewer__bar"><button data-go="-1" aria-label="Previous photo">‹</button><button class="btn" id="viewer-pick">Pick this photo</button><button data-go="1" aria-label="Next photo">›</button></div><button class="viewer__x" aria-label="Close">×</button></div>
     <dialog id="ask"><h2></h2><p></p><div class="ask__btns"></div></dialog>
     <script>window.SP = <?php echo wp_json_encode( array( 'url' => self::url(), 'album' => (int) $s->id, 'nonce' => $nonce, 'remaining' => $info['remaining'], 'limit' => $info['limit'] ), JSON_HEX_TAG | JSON_HEX_AMP ); ?>;</script>
     <script src="<?php echo esc_url( $js ); ?>"></script>

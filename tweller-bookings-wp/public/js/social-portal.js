@@ -47,24 +47,54 @@
         if (!ask.open) ask.showModal();
     }
 
-    // Large view
-    function show(i) {
-        at = (i + tiles.length) % tiles.length;
-        viewer.querySelector('img').src = tiles[at].querySelector('img').src;
+    // Large view. The open photo is kept in the address (#photo-12), so a
+    // refresh stays on it and the phone's back button closes it.
+    var behind = [].slice.call(document.querySelectorAll('.top, main > :not(#viewer):not(#ask):not(#grid):not(script), .ph'));
+    function shown() { return tiles.findIndex(function (t) { return location.hash === '#photo-' + t.dataset.id; }); }
+    function draw() {
+        var i = shown(), was = tiles.findIndex(function (t) { return t.classList.contains('ph--view'); });
+        if (i === was) return;
+        if (was >= 0) tiles[was].classList.remove('ph--view');
+        behind.forEach(function (e) { e.inert = i >= 0; });
+        document.documentElement.classList.toggle('sp-viewing', i >= 0);
+        viewer.hidden = i < 0;
+        if (i < 0) {
+            tiles[was].scrollIntoView({ block: 'nearest' });
+            tiles[was].querySelector('.ph__big').focus({ preventScroll: true });
+            return;
+        }
+        at = i;
+        tiles[i].classList.add('ph--view');
         paint();
-        if (!viewer.open) viewer.showModal();
+        if (was < 0) document.getElementById('viewer-pick').focus({ preventScroll: true });
     }
+    function show(i) {
+        var url = '#photo-' + tiles[(i + tiles.length) % tiles.length].dataset.id;
+        if (shown() < 0) history.pushState({ inside: true }, '', url);
+        else history.replaceState(history.state, '', url);
+        draw();
+    }
+    function hide() {
+        if (history.state && history.state.inside) return history.back();
+        history.replaceState(null, '', location.pathname + location.search);
+        draw();
+    }
+    window.addEventListener('popstate', draw);
+    window.addEventListener('hashchange', draw);
     tiles.forEach(function (t, i) {
         t.querySelector('.ph__pick').onclick = function () { toggle(t); };
         t.querySelector('.ph__big').onclick = function () { show(i); };
     });
     viewer.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () { show(at + Number(b.dataset.go)); }; });
-    viewer.querySelector('.viewer__x').onclick = function () { viewer.close(); };
+    viewer.querySelector('.viewer__x').onclick = hide;
     document.getElementById('viewer-pick').onclick = function () { toggle(tiles[at]); };
-    viewer.addEventListener('keydown', function (e) {
+    document.addEventListener('keydown', function (e) {
+        if (viewer.hidden || ask.open) return;
         if (e.key === 'ArrowLeft') show(at - 1);
         if (e.key === 'ArrowRight') show(at + 1);
+        if (e.key === 'Escape') hide();
     });
+    draw();
 
     // Download
     get.onclick = function () {

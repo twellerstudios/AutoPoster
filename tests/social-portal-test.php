@@ -43,6 +43,8 @@ ok( ! is_wp_error( $r ) && strpos( $r['link'], 'key=' ), 'person added with a se
 ok( is_wp_error( $P::add_person( 'Sam', 'SAM@example.test' ) ), 'same person is not added twice' );
 $jar = tempnam( sys_get_temp_dir(), 'sp' ); $anon = tempnam( sys_get_temp_dir(), 'sp' );
 $h = http( $r['link'], null, $anon ); ok( strpos( $h, 'Choose your password' ) !== false, 'link opens the password page', substr( $h, 0, 200 ) );
+ok( strpos( $h, '<meta name="color-scheme" content="only light">' ) !== false && strpos( $h, 'darkreader-lock' ) !== false, 'phones are told not to recolour the page' );
+ok( ! preg_match( '/<dialog[^>]*>\s*<img/', file_get_contents( WP_PLUGIN_DIR . '/tweller-bookings-wp/public/social-portal.php' ) ), 'large photos are not a second copy in a pop-up (shown as negatives in the Google app)' );
 http( $r['link'] ); // a WhatsApp preview must not use the link up
 $f = array( 'do' => 'password', 'key' => '', '_wpnonce' => nonce( $h ) );
 preg_match( '/name="key" value="([^"]+)"/', $h, $m ); $f['key'] = $m[1];

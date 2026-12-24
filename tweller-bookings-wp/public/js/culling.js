@@ -28,7 +28,7 @@
     var state = {
         proofs: [],
         selected: [],          // proof ids in the order chosen
-        pricing: { included: 10, unlimited: false, extra_prices: { 1: 50, 5: 200, 10: 350 } },
+        pricing: { included: 10, unlimited: false, extra_prices: { 1: 50, 5: 200, 10: 350, all: 450 } },
         extras: null,
         submitted: false,
         filter: 'all',
@@ -179,17 +179,22 @@
 
     // ── Pricing ────────────────────────────────────────
 
-    // Extras are sold as one, five or ten. The cheapest mix is always charged.
+    // Extras are sold as one, five, ten or all. The cheapest mix is charged, never more than all.
     function packs() {
         var p = state.pricing.extra_prices || { 1: state.pricing.extra_each };
         return [1, 5, 10].map(function (n) { return { n: n, price: Number(p[n]) || 0 }; }).filter(function (x) { return x.price > 0; });
     }
 
+    function allPrice() { return Number((state.pricing.extra_prices || {}).all) || 0; }
+    function sold() { return packs().length || allPrice() > 0; }
+
     var costs = [0];
     function costOf(extra) {
-        var ps = packs();
+        var ps = packs(), all = allPrice();
         for (var i = costs.length; i <= extra; i++) {
-            costs[i] = ps.length ? Math.min.apply(null, ps.map(function (x) { return costs[Math.max(0, i - x.n)] + x.price; })) : 0;
+            var ways = ps.map(function (x) { return costs[Math.max(0, i - x.n)] + x.price; });
+            if (all) ways.push(all);
+            costs[i] = ways.length ? Math.min.apply(null, ways) : 0;
         }
         return costs[extra];
     }
@@ -202,12 +207,14 @@
     }
 
     function packText() {
-        return packs().map(function (x) { return x.n + ' for ' + ttd(x.price); }).join(', ');
+        return packs().map(function (x) { return x.n + ' for ' + ttd(x.price); }).concat(allPrice() ? 'all for ' + ttd(allPrice()) : []).join(', ');
     }
 
-    /** The next five or ten when it brings the price of each photo down: { more, extra, add }. */
+    /** The next five or ten, or all of them, when it brings the price of each photo down: { more, extra, add }. */
     function nextPack(extra) {
         var most = Math.max(0, state.proofs.length - state.pricing.included), one = costOf(1);
+        // Past the last ten: all of them, when that is cheaper than buying the rest
+        if (extra >= 10 && extra < most && allPrice() && costOf(most) === allPrice()) return { all: true, add: costOf(most) - costOf(extra) };
         for (var to = extra + 1; to <= Math.min(most, extra + 5); to++) {
             var add = costOf(to) - costOf(extra);
             if (to % 5 === 0 && add < (to - extra) * one) return { more: to - extra, extra: to, add: add };
@@ -340,12 +347,13 @@
             html = '<span><b>' + plural(n, 'photo') + '</b> chosen</span>';
         } else if (n <= p.included) {
             html = '<span><b>' + n + ' of ' + p.included + '</b> included photos chosen</span>';
-            if (n === p.included && n < state.proofs.length && packs().length) html += '<span class="tc-dock__sub">Want more? ' + packText() + '</span>';
+            if (n === p.included && n < state.proofs.length && sold()) html += '<span class="tc-dock__sub">Want more? ' + packText() + '</span>';
         } else {
             // The range grows with what they are paying for
             var room = covered(q.extra), next = nextPack(q.extra);
             html = '<span><b>' + (room > q.extra ? n + ' of ' + (p.included + room) + ' photos' : plural(n, 'photo')) + '</b> · ' + plural(q.extra, 'extra') + ' <span class="tc-dock__amt">' + ttd(q.amount) + '</span></span>';
-            if (room > q.extra) html += '<span class="tc-dock__deal">Choose ' + (room - q.extra) + ' more at no extra cost' + (bundleBetter(n) ? '. That is every photo.' : '.') + '</span>';
+            if (room > q.extra) html += '<span class="tc-dock__deal">Choose ' + (room - q.extra) + ' more at no extra cost' + (bundleBetter(n) ? ': that is every photo from your session.' : '.') + '</span>';
+            else if (next && next.all) html += '<span class="tc-dock__deal">' + ttd(next.add) + ' more gets you all ' + state.proofs.length + ' photos: extras for ' + ttd(allPrice()) + '.</span>';
             else if (next) html += '<span class="tc-dock__deal">' + next.more + ' more for ' + ttd(next.add) + ' makes ' + next.extra + ' extras for ' + ttd(costOf(next.extra)) + '.</span>';
         }
         var before = el.dockStatus.textContent;
@@ -494,7 +502,7 @@
     function renderMore(ex) {
         var rest = remaining();
         var p = state.pricing;
-        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || !packs().length) { show(el.more, false); return; }
+        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || !sold()) { show(el.more, false); return; }
         var free = Math.max(0, p.included - state.selected.length);
         var bundleAdd = addonQuote(0, true);
         var lede = rest.length === 1 ? 'Tap your other photo to add it' : 'Tap any of your other ' + rest.length + ' photos to add them';

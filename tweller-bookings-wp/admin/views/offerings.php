@@ -17,11 +17,11 @@
         <!-- ══════════ EXTRA PHOTOS ══════════ -->
         <div class="tf2-card tf2-mb-6">
             <h2 style="margin:0 0 6px;">Extra photos</h2>
-            <p class="tf2-description">What clients pay for photos beyond their package when they choose their photos. The website always charges the cheapest mix. 0 = not offered.</p>
+            <p class="tf2-description">What clients pay for photos beyond their package when they choose their photos. The website always charges the cheapest mix, and never more than the price for all. 0 = not offered.</p>
             <div class="tf2-off-grid">
                 <?php foreach ( TwellerFlow2_Studio::extra_prices() as $n => $price ) : ?>
-                <label><?php echo (int) $n === 1 ? '1 photo' : (int) $n . ' photos'; ?> (TTD)
-                    <input type="number" step="0.01" min="0" name="extra_prices[<?php echo (int) $n; ?>]" value="<?php echo esc_attr( $price ); ?>">
+                <label><?php echo $n === 'all' ? 'All their photos' : ( $n === 1 ? '1 photo' : (int) $n . ' photos' ); ?> (TTD)
+                    <input type="number" step="0.01" min="0" name="extra_prices[<?php echo esc_attr( $n ); ?>]" value="<?php echo esc_attr( $price ); ?>">
                 </label>
                 <?php endforeach; ?>
             </div>

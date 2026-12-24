@@ -350,7 +350,7 @@ class TwellerFlow2_Admin {
             }
             if ( isset( $_POST['extra_prices'] ) && is_array( $_POST['extra_prices'] ) ) {
                 $extra_prices = array();
-                foreach ( array( 1, 5, 10 ) as $n ) $extra_prices[ $n ] = max( 0, floatval( $_POST['extra_prices'][ $n ] ?? 0 ) );
+                foreach ( array( 1, 5, 10, 'all' ) as $n ) $extra_prices[ $n ] = max( 0, floatval( $_POST['extra_prices'][ $n ] ?? 0 ) );
                 update_option( 'tweller_extra_photo_prices', $extra_prices );
             }
 

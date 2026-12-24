@@ -9,7 +9,7 @@
  * it, and Lightroom matches RAWs by it.
  *
  * Pricing (TTD): extra retouched photos at a per-photo price (default 50),
- * by ones, fives and tens, or every photo from the session priced the same way
+ * by ones, fives and tens, or every photo from the session for one price
  * (defaults: Mini / Christmas Mini 200, Full / Christmas Full 400; other
  * packages off until set in Offerings).
  *
@@ -29,29 +29,32 @@ class TwellerFlow2_Studio {
     const FLAGS               = array( 'studio_pick', 'client_heart' );
     const NS                  = 'tweller-flow-2/v1';
 
-    /** What extra photos cost, for every package: one, five, ten. Changed in Offerings. */
+    /** What extra photos cost, for every package: one, five, ten, or all of them. Changed in Offerings. */
     public static function extra_prices() {
         $saved = (array) get_option( 'tweller_extra_photo_prices', array() );
         $out   = array();
-        foreach ( array( 1 => self::DEFAULT_EXTRA_PRICE, 5 => 200, 10 => 350 ) as $n => $price ) {
+        foreach ( array( 1 => self::DEFAULT_EXTRA_PRICE, 5 => 200, 10 => 350, 'all' => 450 ) as $n => $price ) {
             $out[ $n ] = max( 0, (float) ( $saved[ $n ] ?? $price ) );
         }
         return $out;
     }
 
-    /** The least $n extra photos can cost: 3 = three singles, 5 = one five, 12 = a ten and two singles. */
+    /** The least $n extra photos can cost: 3 = three singles, 5 = one five, never more than the price for all of them. */
     public static function extras_cost( $n, $prices = null ) {
         $prices = array_filter( $prices ?: self::extra_prices() );
+        $all    = $prices['all'] ?? 0;
+        unset( $prices['all'] );
         $cost   = array( 0.0 );
         for ( $i = 1; $i <= $n; $i++ ) {
             $ways = array();
             foreach ( $prices as $size => $price ) $ways[] = $cost[ max( 0, $i - $size ) ] + $price;
+            if ( $all ) $ways[] = $all;
             $cost[ $i ] = $ways ? min( $ways ) : 0.0;
         }
         return round( $cost[ max( 0, (int) $n ) ], 2 );
     }
 
-    /** "TT$50 for one, 5 for TT$200, 10 for TT$350", or '' when extras are not sold. */
+    /** "TT$50 for one, 5 for TT$200, 10 for TT$350, all for TT$450", or '' when extras are not sold. */
     public static function extra_prices_text() {
         $bits = array();
         foreach ( array_filter( self::extra_prices() ) as $n => $price ) {
@@ -137,7 +140,7 @@ class TwellerFlow2_Studio {
             'included'     => $included,
             'unlimited'    => $included >= 999,
             'extra_each'   => $prices[1],
-            'extra_prices' => (object) $prices,               // for 1, 5 and 10 extras
+            'extra_prices' => (object) $prices,               // for 1, 5, 10 and all extras
             'bundle_price' => self::extras_cost( $over ),     // keeping every photo of this session
             'package_name' => (string) ( $pkg['name'] ?? ucfirst( (string) $session->package_type ) ),
             'currency'     => 'TTD',
@@ -147,7 +150,7 @@ class TwellerFlow2_Studio {
 
     /**
      * Price a selection. $bundle = the client chose "every photo".
-     * Extras cost the best mix of ones, fives and tens; every photo is priced the same way.
+     * Extras cost the best mix of ones, fives and tens, up to the price for all of them.
      */
     public static function quote( $session, $count, $bundle, $proof_count ) {
         $p = self::pricing( $session );

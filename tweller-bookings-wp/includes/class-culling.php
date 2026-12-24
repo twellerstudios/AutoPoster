@@ -823,7 +823,7 @@ class TwellerFlow2_Culling {
                 <p class="tc-prices-line"><b><?php echo (int) $pricing['included']; ?> included</b><?php if ( $extras ) : ?> · extras <?php echo esc_html( TwellerFlow2_Studio::extra_prices_text() ); ?><?php endif; ?></p>
                 <dl class="tc-prices" id="tc-prices">
                     <div><dt>Included</dt><dd><?php echo (int) $pricing['included']; ?> photos</dd></div>
-                    <?php foreach ( $extras as $n => $price ) : ?><div<?php echo (int) $n === 10 ? ' class="tc-prices__deal"' : ''; ?>><dt><?php echo (int) $n === 1 ? '1 extra photo' : (int) $n . ' extra photos'; ?></dt><dd><?php echo esc_html( $money( $price ) ); ?></dd></div><?php endforeach; ?>
+                    <?php foreach ( $extras as $n => $price ) : ?><div<?php echo $n === 'all' ? ' class="tc-prices__deal"' : ''; ?>><dt><?php echo $n === 'all' ? 'Every photo' : ( $n === 1 ? '1 extra photo' : (int) $n . ' extra photos' ); ?></dt><dd><?php echo esc_html( $money( $price ) ); ?></dd></div><?php endforeach; ?>
                 </dl>
                 <?php endif; ?>
             </header>

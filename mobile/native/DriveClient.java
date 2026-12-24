@@ -5,6 +5,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -25,6 +26,7 @@ import jcifs.smb.NtlmPasswordAuthenticator;
 import jcifs.smb.SmbAuthException;
 import jcifs.smb.SmbException;
 import jcifs.smb.SmbFile;
+import jcifs.smb.SmbRandomAccessFile;
 
 /**
  * Reads a WD My Passport Wireless Pro over Windows-style file sharing (SMB).
@@ -117,6 +119,18 @@ final class DriveClient {
         if (refused != null) throw new DriveException("refused", refused);
         if (web) throw new DriveException("sharing_off", "The drive answered, but its file sharing did not.");
         throw new DriveException("not_found", "No My Passport drive answered.");
+    }
+
+    /** True when the connection already open still answers. */
+    boolean stillThere() {
+        if (ctx == null || shares.isEmpty()) return false;
+        try {
+            return withDrive(new Op<Boolean>() { public Boolean run() throws IOException {
+                try (SmbFile s = new SmbFile("smb://" + host + "/" + shares.get(0) + "/", ctx)) { s.listFiles(); return true; }
+            } });
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** Null when signed in, otherwise what went wrong. */
@@ -299,19 +313,158 @@ final class DriveClient {
         } });
     }
 
-    /** Copies a whole file to the phone. A cut-off copy is an error, never a half photo. */
-    void copy(final String path, final File to) throws IOException {
-        withDrive(new Op<Void>() { public Void run() throws IOException {
-            long want, got = 0;
-            try (SmbFile f = at(clean(path), false); InputStream in = f.getInputStream(); FileOutputStream out = new FileOutputStream(to)) {
-                want = f.length();
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); got += n; }
+    /** Part of a file, from a place inside it. */
+    byte[] part(final String path, final long from, final int size) throws IOException {
+        return withDrive(new Op<byte[]>() { public byte[] run() throws IOException {
+            try (SmbFile f = at(clean(path), false); InputStream in = f.getInputStream()) {
+                skip(in, from);
+                byte[] out = new byte[size];
+                int got = 0, n;
+                while (got < size && (n = in.read(out, got, Math.min(65536, size - got))) > 0) got += n;
+                if (got != size) throw new IOException("Only " + got + " of " + size + " bytes arrived.");
+                return out;
             }
-            if (got != want) throw new IOException("Only " + got + " of " + want + " bytes arrived.");
+        } });
+    }
+
+    long size(final String path) throws IOException {
+        return withDrive(new Op<Long>() { public Long run() throws IOException {
+            try (SmbFile f = at(clean(path), false)) { return f.length(); }
+        } });
+    }
+
+    /** A picture the camera stored inside a photo: the smallest, or the largest. */
+    static final class Peek {
+        final byte[] jpeg; final int turn; final String taken;
+        Peek(byte[] jpeg, int turn, String taken) { this.jpeg = jpeg; this.turn = turn; this.taken = taken; }
+    }
+
+    static final int SMALL = 0, SHARP = 1, LARGE = 2;
+
+    /** The jpeg is null when the file has none, as with photos saved by some editors. */
+    Peek peek(String path, int which) throws IOException {
+        byte[] start = head(path, 131072);
+        PhotoPeek p = new PhotoPeek(start);
+        PhotoPeek.Inner in = which == LARGE ? p.largest() : which == SHARP ? p.middle() : p.smallest();
+        if (in == null) return new Peek(null, p.turn, p.taken);
+        byte[] jpeg = in.at + in.size <= start.length
+            ? java.util.Arrays.copyOfRange(start, (int) in.at, (int) (in.at + in.size))
+            : part(path, in.at, (int) in.size);
+        boolean real = jpeg.length > 3 && (jpeg[0] & 0xFF) == 0xFF && (jpeg[1] & 0xFF) == 0xD8;
+        return new Peek(real ? jpeg : null, p.turn, p.taken);
+    }
+
+    interface Progress { void at(long done, long of); }
+
+    /** Copies a whole file to the phone. A cut-off copy is an error, never a half photo. */
+    void copy(String path, final File to) throws IOException {
+        copy(path, to, null);
+    }
+
+    void copy(String path, File to, Progress p) throws IOException {
+        try (FileOutputStream out = new FileOutputStream(to)) {
+            long want = size(path);
+            send(path, 0, want, out, p);
+        }
+    }
+
+    /**
+     * Writes part of a file to a stream. If the connection drops it is reopened
+     * and carries on from the same byte, so nothing is written twice.
+     */
+    void send(final String path, final long from, final long upTo, final OutputStream out, final Progress p) throws IOException {
+        final long[] pos = { from };
+        final IOException[] sink = new IOException[1];
+        int tries = 0;
+        while (pos[0] < upTo) {
+            final long began = pos[0];
+            withDrive(new Op<Void>() { public Void run() throws IOException {
+                try (SmbFile f = at(clean(path), false); InputStream in = f.getInputStream()) {
+                    skip(in, pos[0]);
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while (pos[0] < upTo && (n = in.read(buf, 0, (int) Math.min(buf.length, upTo - pos[0]))) > 0) {
+                        // Trouble writing (phone full, viewer closed) is not the drive's doing: don't reconnect for it.
+                        try { out.write(buf, 0, n); } catch (IOException e) { sink[0] = e; return null; }
+                        pos[0] += n;
+                        lastUse = System.currentTimeMillis();
+                        if (p != null) p.at(pos[0] - from, upTo - from);
+                    }
+                }
+                return null;
+            } });
+            if (sink[0] != null) throw sink[0];
+            if (pos[0] == began && ++tries > 1) throw new IOException("Only " + (pos[0] - from) + " of " + (upTo - from) + " bytes arrived.");
+        }
+    }
+
+    // ── From the camera's card to the drive ──────────────────────
+
+    /** Room left where this folder is, in bytes. */
+    long free(final String path) throws IOException {
+        return withDrive(new Op<Long>() { public Long run() throws IOException {
+            try (SmbFile f = at(clean(path), true)) { return f.getDiskFreeSpace(); }
+        } });
+    }
+
+    /**
+     * Copies a file from one place on the drive to another, with its date. It has
+     * another name until all of it has arrived, so half a photo never looks like
+     * a whole one. Never writes over a file that is there.
+     */
+    void backup(final String from, String to, final Progress p) throws IOException {
+        final String src = clean(from), dst = clean(to), dir = dst.substring(0, dst.lastIndexOf('/')), part = dst + ".part";
+        final long[] pos = { 0 }, info = new long[2];
+        withDrive(new Op<Void>() { public Void run() throws IOException {
+            try (SmbFile f = at(src, false)) { info[0] = f.length(); info[1] = f.lastModified(); }
+            try (SmbFile d = at(dir, true)) { if (!d.exists()) d.mkdirs(); }
+            try (SmbFile f = at(dst, false)) { if (f.exists()) throw new DriveException("exists", "There is a file with that name already."); }
             return null;
         } });
+        final long size = info[0];
+        try {
+            int tries = 0;
+            do {
+                final long began = pos[0];
+                withDrive(new Op<Void>() { public Void run() throws IOException {
+                    try (SmbFile f = at(src, false); InputStream in = f.getInputStream(); SmbFile t = at(part, false); SmbRandomAccessFile out = new SmbRandomAccessFile(t, "rw")) {
+                        if (pos[0] == 0) out.setLength(0);
+                        skip(in, pos[0]);
+                        out.seek(pos[0]);
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while (pos[0] < size && (n = in.read(buf, 0, (int) Math.min(buf.length, size - pos[0]))) > 0) {
+                            out.write(buf, 0, n);
+                            pos[0] += n;
+                            lastUse = System.currentTimeMillis();
+                            if (p != null) p.at(pos[0], size);
+                        }
+                    }
+                    return null;
+                } });
+                if (pos[0] == began && pos[0] < size && ++tries > 1) throw new IOException("Only " + pos[0] + " of " + size + " bytes arrived.");
+            } while (pos[0] < size);
+            withDrive(new Op<Void>() { public Void run() throws IOException {
+                try (SmbFile t = at(part, false); SmbFile f = at(dst, false)) {
+                    if (!t.exists() && f.exists() && f.length() == size) return null;   // renamed already, but the answer was lost
+                    if (t.length() != size) throw new IOException("The copy on the drive is not complete.");
+                    try { t.setLastModified(info[1]); } catch (SmbException e) { /* the drive keeps its own date then */ }
+                    t.renameTo(f);
+                }
+                return null;
+            } });
+        } catch (IOException e) {
+            try { withDrive(new Op<Void>() { public Void run() throws IOException { try (SmbFile t = at(part, false)) { if (t.exists()) t.delete(); } return null; } }); } catch (IOException x) { /* the drive is gone: the next backup starts it over */ }
+            throw e;
+        }
+    }
+
+    private static void skip(InputStream in, long n) throws IOException {
+        while (n > 0) {
+            long s = in.skip(n);
+            if (s <= 0) throw new IOException("Could not go to that part of the file.");
+            n -= s;
+        }
     }
 
     private SmbFile at(String clean, boolean dir) throws IOException {
@@ -359,8 +512,9 @@ final class DriveClient {
             for (String s : shares) {
                 try {
                     int d = 0, f = 0;
-                    for (Entry e : list("/" + s)) { if (e.dir) d++; else f++; }
-                    b.append(s).append(": ").append(d).append(" folders, ").append(f).append(" files\n");
+                    StringBuilder names = new StringBuilder();   // where the camera's card is depends on the drive
+                    for (Entry e : list("/" + s)) { if (!e.dir) f++; else if (d++ < 12) names.append(d > 1 ? ", " : " (").append(e.name); }
+                    b.append(s).append(": ").append(d).append(" folders").append(names).append(d > 0 ? ")" : "").append(", ").append(f).append(" files\n");
                 } catch (IOException e) {
                     b.append(s).append(": ").append(detail(e)).append('\n');
                 }

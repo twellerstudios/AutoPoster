@@ -26,8 +26,20 @@ var TwellerApi = (function () {
         return 'api_key=' + encodeURIComponent(cfg.apiKey);
     }
 
+    // On a Wi-Fi with no internet a request can hang for minutes. Known to be
+    // offline: a short try, in case the phone is wrong about that.
+    var offline = false;
+    function setOffline(yes) { offline = yes; }
+
+    async function timed(url, opts, ms) {
+        var stop = new AbortController(), t = setTimeout(function () { stop.abort(); }, ms);
+        try { return await fetch(url, Object.assign({ signal: stop.signal }, opts)); }
+        catch (e) { throw Object.assign(new Error('No answer from the website. Check your internet.'), { network: true }); }
+        finally { clearTimeout(t); }
+    }
+
     async function getJson(url) {
-        var res = await fetch(url, { headers: authHeaders() });
+        var res = await timed(url, { headers: authHeaders() }, offline ? 5000 : 40000);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
     }
@@ -36,14 +48,31 @@ var TwellerApi = (function () {
         var body = Object.keys(params || {}).map(function (k) {
             return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
         }).concat([keyParam()]).join('&');
-        var res = await fetch(url, {
+        var res = await timed(url, {
             method: 'POST',
             headers: Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded' }, authHeaders()),
             body: body
-        });
+        }, offline ? 8000 : 180000);
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || data.ok === false) throw new Error(data.message || ('HTTP ' + res.status));
         return data;
+    }
+
+    /** Keep for when there is no internet. If the phone's space for this is full, the oldest clients go first. */
+    function keep(key, value) {
+        value = JSON.stringify(value);
+        for (var tries = 0; tries < 40; tries++) {
+            try { localStorage.setItem(key, value); return; } catch (e) {}
+            var oldest = null, at = Infinity;
+            for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i), t;
+                if (k.indexOf('tb_detail_') !== 0 || k === key) continue;
+                t = +(/^\{"at":(\d+)/.exec(localStorage.getItem(k)) || [])[1] || 0;
+                if (t < at) { at = t; oldest = k; }
+            }
+            if (!oldest) return;
+            localStorage.removeItem(oldest);
+        }
     }
 
     // ── Sessions ────────────────────────────────────────────────
@@ -60,9 +89,7 @@ var TwellerApi = (function () {
         if (opts.stage) qs.push('stage=' + encodeURIComponent(opts.stage));
         var sessions = await getJson(base() + '/automation/sessions?' + qs.join('&'));
         if (!opts.search && !opts.stage) {
-            try {
-                localStorage.setItem('tb_sessions_cache', JSON.stringify({ at: Date.now(), sessions: sessions }));
-            } catch (e) {}
+            keep('tb_sessions_cache', { at: Date.now(), sessions: sessions });
         }
         return sessions;
     }
@@ -78,9 +105,7 @@ var TwellerApi = (function () {
     /** Full session detail: info, timeline, culling, gallery, receipt, links. */
     async function fetchSessionDetail(code) {
         var data = await getJson(base() + '/automation/session/' + encodeURIComponent(code) + '?' + keyParam());
-        try {
-            localStorage.setItem('tb_detail_' + code, JSON.stringify({ at: Date.now(), data: data }));
-        } catch (e) {}
+        keep('tb_detail_' + code, { at: Date.now(), data: data });
         return data;
     }
 
@@ -407,11 +432,11 @@ var TwellerApi = (function () {
         fd.append('original_filename', originalFilename || filename);
         fd.append('api_key', cfg.apiKey);
 
-        var res = await fetch(base() + '/culling/' + encodeURIComponent(code) + '/upload', {
+        var res = await timed(base() + '/culling/' + encodeURIComponent(code) + '/upload', {
             method: 'POST',
             body: fd,
             headers: authHeaders()
-        });
+        }, 120000);
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || !data.ok) {
             throw new Error(data.message || ('HTTP ' + res.status));
@@ -447,11 +472,11 @@ var TwellerApi = (function () {
         fd.append('session_code', code);
         fd.append('api_key', cfg.apiKey);
 
-        var res = await fetch(base() + '/photo-upload', {
+        var res = await timed(base() + '/photo-upload', {
             method: 'POST',
             body: fd,
             headers: authHeaders()
-        });
+        }, 600000);
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || !data.ok) {
             throw new Error(data.message || ('HTTP ' + res.status));
@@ -481,7 +506,7 @@ var TwellerApi = (function () {
         fd.append('photo', blob, filename);
         Object.keys(fields).forEach(function (k) { fd.append(k, fields[k]); });
         fd.append('api_key', cfg.apiKey);
-        var res = await fetch(url, { method: 'POST', body: fd, headers: authHeaders() });
+        var res = await timed(url, { method: 'POST', body: fd, headers: authHeaders() }, 600000);
         var data = await res.json().catch(function () { return {}; });
         if (!res.ok || !data.ok) throw new Error(data.message || ('HTTP ' + res.status));
         return data;
@@ -530,6 +555,7 @@ var TwellerApi = (function () {
 
     return {
         configure: configure,
+        setOffline: setOffline,
         fetchSessions: fetchSessions,
         cachedSessions: cachedSessions,
         fetchSessionDetail: fetchSessionDetail,

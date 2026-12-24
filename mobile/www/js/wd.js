@@ -24,10 +24,21 @@ var TwellerWD = (function () {
         localStorage.setItem(KEYS.host, host);
         localStorage.setItem(KEYS.user, String(s.user || '').trim());
         localStorage.setItem(KEYS.pass, s.pass || '');
+        fresh = false;
     }
 
-    /** Find the drive and sign in. Errors carry a code: not_found, sharing_off, refused. */
-    function open() { return plugin().connect(settings()); }
+    /** Find the drive and sign in, or keep the connection that is open. Errors carry a code: not_found, sharing_off, refused. */
+    var fresh = false;
+    async function open() {
+        var keep = fresh;
+        fresh = false;
+        var r = await plugin().connect(Object.assign({ keep: keep }, settings()));
+        fresh = true;
+        return r;
+    }
+
+    /** The drive itself is out of reach, not just this file or folder. */
+    function gone(e) { return e.code === 'lost' || e.code === 'not_found'; }
 
     /** { dirs: [{name, modified}], files: [{name, path, size, modified}] }, newest folder first. */
     async function list(path) {
@@ -53,25 +64,148 @@ var TwellerWD = (function () {
     }
 
     /** A whole photo as a Blob, by way of a temporary file on the phone. */
-    async function fetchFile(path) {
-        var file = (await plugin().fetch({ path: path })).file;
+    async function fetchFile(path) { return blobOf((await plugin().fetch({ path: path })).file); }
+    /** The large picture a camera stores inside a RAW. */
+    async function fetchRaw(path) { return blobOf((await plugin().view({ path: path, raw: true })).file); }
+    async function blobOf(file) {
         try {
             var res = await fetch(window.Capacitor.convertFileSrc(file));
             if (!res.ok) throw new Error('Could not read the copied photo.');
             return new Blob([await res.arrayBuffer()], { type: 'image/jpeg' });
         } finally {
-            plugin().release({ file: file });
+            plugin().release({ file: file }).catch(function () {});
         }
     }
+
+    // ── Looking at files ─────────────────────────────────────────
+
+    /**
+     * Pictures for the gallery, a few at a time, in the order asked for: { url, taken, tiny }.
+     * The camera's tiny ones come first; sharp ones wait until those are all there.
+     */
+    var seen = new Map(), line = [], busy = 0;
+    function thumb(file, sharp) {
+        var key = [file.path, file.size, file.modified].join('|'), id = key + (sharp ? '|sharp' : '');
+        if (seen.has(id)) return { ready: Promise.resolve(seen.get(id)), cancel: function () {} };
+        var job = { ask: { path: file.path, key: key, sharp: !!sharp, video: isVideo(file.name) }, id: id };
+        job.promise = new Promise(function (yes, no) { job.yes = yes; job.no = no; });
+        line.push(job);
+        pump();
+        // Scrolled past before its turn: give the place to one that can be seen.
+        return { ready: job.promise, cancel: function () { var i = line.indexOf(job); if (i !== -1) line.splice(i, 1); return i !== -1; } };
+    }
+    function pump() {
+        while (busy < 4 && line.length) {
+            var i = line.findIndex(function (j) { return !j.ask.sharp && !j.ask.video; });
+            take(line.splice(Math.max(i, 0), 1)[0]);
+        }
+    }
+    async function take(job) {
+        busy++;
+        try {
+            var r = await plugin().thumb(job.ask);
+            r = { url: 'data:image/jpeg;base64,' + r.data, taken: cameraTime(r.taken), tiny: r.tiny };
+            if (seen.size > 1200) seen.delete(seen.keys().next().value);
+            seen.set(job.id, r);
+            job.yes(r);
+        } catch (e) { job.no(e); }
+        busy--;
+        pump();
+    }
+
+    /** "2026:12:20 10:04:05" by the camera's clock, or null. */
+    function cameraTime(s) {
+        var m = /^(\d+):(\d+):(\d+) (\d+):(\d+):(\d+)$/.exec(s || '');
+        return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+    }
+
+    // ── The camera's card ────────────────────────────────────────
+
+    /** Every photo and video under a folder, however deep. Camera housekeeping is left out. */
+    async function collect(path, step) {
+        var out = [], posters = {}, todo = [{ path: path, depth: 0 }];
+        while (todo.length) {
+            var at = todo.shift(), l = await list(at.path);
+            l.files.forEach(function (f) {
+                if (/\/THMBNL\//i.test(f.path)) posters[f.name.replace(/T\d+\.JPG$/i, '').toLowerCase()] = f;
+                else if (isPhoto(f.name) || isVideo(f.name)) out.push(f);
+            });
+            if (at.depth < 6) l.dirs.forEach(function (d) { todo.push({ path: join(at.path, d.name), depth: at.depth + 1 }); });
+            if (step) step(out.length);
+        }
+        out.forEach(function (f) { if (isVideo(f.name)) f.poster = posters[f.name.replace(/\.[^.]+$/, '').toLowerCase()]; });
+        return out;
+    }
+
+    /** The camera cards in the drive's slot: shares, or folders in them, laid out as cameras do. */
+    async function cards(root) {
+        var found = [];
+        async function look(path, name) {
+            try {
+                var l = await list(path);
+                if (l.dirs.some(function (d) { return /^DCIM$/i.test(d.name); })) { found.push({ path: path, name: name }); return true; }
+                return l;
+            } catch (e) { if (gone(e)) throw e; return null; }   // a slot with no card in it can refuse to be read
+        }
+        for (var s of root.dirs) {
+            var isPublic = /^public$/i.test(s.name), l = isPublic ? await list('/' + s.name) : await look('/' + s.name, s.name);
+            if (!l || l === true) continue;
+            for (var d of l.dirs) if (/^(sd ?-?card|usb|storage)\w*$/i.test(d.name)) await look('/' + s.name + '/' + d.name, d.name);
+        }
+        return found;
+    }
+
+    async function free(path) { return (await plugin().free({ path: path })).bytes; }
+    function awake(on) { if (plugin() && plugin().awake) plugin().awake({ on: on }).catch(function () {}); }
+
+    /** Copies one file to a folder on the drive. onPart gets the bytes done. */
+    async function backup(file, to, onPart) {
+        var ear = plugin().addListener && await plugin().addListener('backing', function (p) { if (p.path === file.path) onPart(p.done); });
+        try { await plugin().backup({ path: file.path, to: to }); }
+        finally { if (ear) ear.remove(); }
+    }
+
+    /** A photo at screen size: { url, done } — call done when it is off the screen. */
+    async function view(file) {
+        var f = (await plugin().view({ path: file.path, raw: isRaw(file.name) })).file;
+        return { url: window.Capacitor.convertFileSrc(f), done: function () { plugin().release({ file: f }).catch(function () {}); } };
+    }
+
+    async function play(file) { return (await plugin().play({ path: file.path })).url; }
+    function stopPlaying() { plugin().stopPlaying().catch(function () {}); }
+
+    /** Copy a file to the phone as it is. Returns the folder it went to. */
+    async function save(file, onPart) {
+        var ear = plugin().addListener && await plugin().addListener('saving', function (p) { if (p.path === file.path && onPart) onPart(p.of ? p.done / p.of : 1); });
+        try { return (await plugin().save({ path: file.path })).where; }
+        finally { if (ear) ear.remove(); }
+    }
+
+    // ── The phone's connections ──────────────────────────────────
+
+    /** { way: wifi | cellular | none | unknown, deadWifi }, or null in a browser. */
+    async function network() {
+        try { return plugin() && plugin().network ? await plugin().network() : null; } catch (e) { return null; }
+    }
+    function onNetwork(fn) { if (plugin() && plugin().addListener) plugin().addListener('network', fn); }
+
+    function isJpeg(name) { return /\.jpe?g$/i.test(name); }
+    function isRaw(name) { return /\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw)$/i.test(name); }
+    function isVideo(name) { return /\.(mp4|mov|m4v|3gp|webm|mkv|mts|m2ts|avi)$/i.test(name); }
+    function isPhoto(name) { return isJpeg(name) || isRaw(name) || /\.(png|webp|hei[cf])$/i.test(name); }
 
     /** { text, connected }: everything the drive answered, ready to copy. No passwords. */
     function diagnose() { return plugin().diagnose(settings()); }
 
     return {
         available: function () { return !!plugin(); },
+        gone: gone,
+        isOpen: function () { return fresh; },
         settings: settings, saveSettings: saveSettings, open: open, list: list, join: join,
-        fetchHead: fetchHead, fetchFile: fetchFile, diagnose: diagnose,
-        isJpeg: function (name) { return /\.jpe?g$/i.test(name); },
-        isRaw: function (name) { return /\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw)$/i.test(name); }
+        fetchHead: fetchHead, fetchFile: fetchFile, fetchRaw: fetchRaw, diagnose: diagnose,
+        collect: collect, cards: cards, free: free, backup: backup, awake: awake,
+        thumb: thumb, view: view, play: play, stopPlaying: stopPlaying, save: save,
+        network: network, onNetwork: onNetwork,
+        isJpeg: isJpeg, isRaw: isRaw, isVideo: isVideo, isPhoto: isPhoto
     };
 })();

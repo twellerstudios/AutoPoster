@@ -494,8 +494,14 @@ a { color: var(--gold-deep); text-decoration: none; }
 .wd-more { display: block; margin: 14px auto 0; padding: 10px 12px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 13.5px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
 #wd-settings { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
 .wd-row { width: 100%; border-width: 0 0 1px; background: none; font: inherit; color: inherit; text-align: left; }
-.wd-path { margin: -4px 0 6px; word-break: break-word; }
+.wd-row .row__name, .wd-row .row__meta { display: block; }
+.wd-path { margin: 4px 0 6px; word-break: break-word; }
 .wd-log { margin: 14px 0 0; padding: 12px; max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); font: 11.5px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+.grp-card .grp__pics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin: 12px 0 4px; }
+.grp__pics span { position: relative; border-radius: 6px; overflow: hidden; background: var(--gray-soft); }
+.grp__pics img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.grp__who .wd-row { border-bottom: 0; }
+.grp__who .link { color: var(--gold-deep); font-weight: 600; font-size: 13px; }
 .grp__match { font-size: 12.5px; margin-top: 6px; color: var(--ink-2); }
 
 /* ── Tab bar ───────────────────────────────────────────────── */
@@ -998,3 +1004,89 @@ a { color: var(--gold-deep); text-decoration: none; }
 .tree-ico { flex: 0 0 40px; font-size: 26px; text-align: center; }
 .portal-row .pill { display: inline-block; margin-top: 5px; }
 .tree-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; font-size: 14.5px; font-weight: 600; }
+
+/* ── Drive ─────────────────────────────────────────────────── */
+
+/* Square without aspect-ratio or inset, which older Android web views don't know. */
+.gal-thumb.dtile { aspect-ratio: auto; }
+.dtile::before, .grp__pics span::before { content: ''; display: block; padding-top: 100%; }
+
+.wd-row__ic { flex: 0 0 22px; }
+.wd-row__ic svg { width: 22px; height: 22px; display: block; stroke: var(--gold-deep); }
+.wd-row .link { color: var(--gold-deep); font-weight: 600; font-size: 13px; }
+.dtile { padding: 0; border: 0; font: inherit; color: var(--ink-2); -webkit-touch-callout: none; }
+.dtile__pic { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
+.dtile__pic svg { width: 26px; height: 26px; stroke: var(--ink-3); }
+.dtile__tag { position: absolute; top: 5px; left: 5px; padding: 2px 6px; border-radius: 999px; background: rgba(16,16,16,0.72); color: #fff; font-size: 10px; font-weight: 700; }
+.dtile__play { position: absolute; right: 6px; bottom: 6px; width: 24px; height: 24px; border-radius: 50%; background: rgba(16,16,16,0.6); }
+.dtile__play svg { width: 24px; height: 24px; display: block; stroke: #fff; }
+.dgrid .gal-thumb__check { display: none; }
+.dgrid--pick .gal-thumb__check { display: flex; }
+.pick-list { min-height: 40vh; }
+.viewer__foot { padding: 10px 16px calc(12px + var(--safe-bottom)); display: flex; justify-content: center; }
+.viewer__foot .btn { margin: 0; width: auto; }
+.viewer__video { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.viewer__video video { width: 100%; height: 100%; }
+.viewer__video p { padding: 0 28px; text-align: center; font-size: 15px; line-height: 1.5; }
+
+/* Day headings stay on top while that day scrolls by */
+.dtop { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
+.dtop .hint { flex: 1; min-width: 0; margin: 0 12px 0 0; }
+.dtop .link, .dday .link, .dnone .link, .sp-bar__note .link { flex-shrink: 0; padding: 6px 0; color: var(--gold-deep); font-weight: 700; font-size: 13px; }
+.dgrid + .card, .dfolders + .dgrid { margin-top: 18px; }
+.dgrid .gal-grid { gap: 3px; margin-top: 0; }
+.dgrid .gal-thumb { border-radius: 4px; }
+.dlead .gal-thumb:first-child { grid-column: span 2; grid-row: span 2; }
+.dday { position: -webkit-sticky; position: sticky; top: calc(56px + var(--safe-top)); z-index: 4; display: flex; justify-content: space-between; align-items: center; margin: 14px -16px 0; padding: 8px 16px; background: rgba(246, 245, 241, 0.94); }
+.dday h2, .dhead { margin: 0; font-size: 16px; font-weight: 800; letter-spacing: -0.01em; }
+.dday span { color: var(--ink-3); font-size: 12.5px; }
+.dday[hidden] { display: none; }
+.dday[hidden] + .gal-grid { margin-top: 12px; }
+.dsend { width: 100%; margin: 0 0 8px; }
+.dhead { margin: 22px 0 10px; }
+.dnone { margin: 18px 0; text-align: center; }
+.dprog { margin: 12px 0 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.dfolders { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px 12px; margin-top: 12px; }
+.dfolder { padding: 0; text-align: left; min-width: 0; }
+.dfolder__pic { position: relative; display: block; border-radius: var(--radius-sm); overflow: hidden; background: var(--gray-soft); }
+.dfolder__pic::before { content: ''; display: block; padding-top: 72%; }
+.dfolder__pic img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.dfolder__pic svg { position: absolute; top: 50%; left: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; stroke: var(--ink-3); }
+.dfolder__name { display: block; margin-top: 7px; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dfolder__meta { display: block; color: var(--ink-3); font-size: 12.5px; }
+.sdcard { margin: 12px 0; border-radius: var(--radius); overflow: hidden; background: var(--black); color: #fff; }
+.sdcard__pics { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 3px; width: 100%; height: 56vw; max-height: 300px; padding: 0; }
+.sdcard__pics span { position: relative; overflow: hidden; background: rgba(255,255,255,0.08); }
+.sdcard__pics span:first-child { grid-row: span 2; }
+.sdcard__pics img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+.sdcard__body { padding: 14px 16px 16px; }
+.sdcard__title { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; }
+.sdcard__meta { margin-top: 2px; font-size: 13.5px; color: rgba(255,255,255,0.72); }
+.btn--line { background: none; border: 1px solid rgba(255,255,255,0.4); color: #fff; }
+
+/* Dark, as the camera shows its photos */
+.dark {
+    --ink: #fff; --ink-2: rgba(255,255,255,0.8); --ink-3: rgba(255,255,255,0.58);
+    --surface: #1d1d1b; --line: rgba(255,255,255,0.14); --line-strong: rgba(255,255,255,0.28);
+    --gray-soft: #2a2a28; --gold-deep: #E3BE4F;
+    background: #0e0e0d; color: var(--ink);
+}
+.screen.dark { min-height: 100vh; margin-bottom: calc(-24px - var(--tabbar-h) - var(--safe-bottom)); padding-bottom: calc(24px + var(--tabbar-h) + var(--safe-bottom)); }
+.dark .topbar { background: rgba(14,14,13,0.94); }
+.dark .dday { background: rgba(14,14,13,0.94); }
+.dark .btn--ghost { background: none; color: #fff; border-color: var(--line-strong); }
+.dark .btn--dark { background: var(--gold); color: var(--black); }
+.dviews { display: flex; margin: 12px 0 4px; }
+.dseg { flex: 1; display: flex; padding: 3px; border-radius: 999px; background: var(--gray-soft); }
+.dseg button { flex: 1; padding: 9px 0; border-radius: 999px; font-size: 13.5px; font-weight: 700; color: var(--ink-2); }
+.dseg button[aria-pressed="true"] { background: #fff; color: var(--black); }
+.dcal { flex: 0 0 44px; margin-left: 8px; border-radius: 50%; height: 44px; background: var(--gray-soft); }
+.dcal svg { width: 20px; height: 20px; margin: 0 auto; display: block; stroke: #fff; }
+.cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 20px; }
+.cal__w { text-align: center; font-size: 11.5px; font-weight: 700; color: var(--ink-3); padding: 2px 0 4px; }
+.cal__d { position: relative; border-radius: 6px; overflow: hidden; color: var(--ink-3); }
+.cal__d::before { content: ''; display: block; padding-top: 100%; }
+.cal__d b { position: absolute; top: 4px; left: 6px; font-size: 12px; font-weight: 600; }
+.cal__d--on { background: var(--gray-soft); color: #fff; }
+.cal__d--on b { font-weight: 800; text-shadow: 0 0 4px #000, 0 0 2px #000; }
+.cal__d img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }

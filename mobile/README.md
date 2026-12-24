@@ -67,8 +67,22 @@ orders.
   customer email), and a copy-ready print list for the lab.
 - **Uploads** — a persistent queue (survives app restarts) showing the exact
   MB before anything moves. Wi-Fi-only by default; mobile data always asks
-  first with the size shown. After a gallery upload finishes: view the gallery
+  first with the size shown. Photos from the drive go by themselves on Wi-Fi
+  with internet while the app is open. When the internet goes, what is left
+  stays in the queue. After a gallery upload finishes: view the gallery
   first, then mark delivered.
+- **Drive** — the My Passport Wireless Pro. The camera's SD card, when it is in the
+  drive's slot, comes first and opens as one gallery whatever folders the camera
+  used: by date with a calendar, or as a folder for each day. Below it are the
+  drive's own folders. Tap to view (RAW and video too), save to the phone, or send
+  for culling: photos are split into shoots by time and each is offered to the
+  client booked that day.
+- **Back up the card** — copies the card's photos, RAWs and videos to
+  `Camera Backup/2026-12-20/` on the drive, by the day they were taken. What is
+  there already is skipped, sizes are checked, and nothing is ever deleted from the
+  card or written over. It goes through the phone, so keep the app open.
+- **No internet** — the client list and the shoots from two weeks back to a month
+  ahead are kept on the phone whenever the app has internet.
 
 ## Run in a browser (quickest way to try it)
 
@@ -100,10 +114,15 @@ npm run android:run
 
 The drive's web address (`http://192.168.60.1`) refuses its file list without a
 sign-in, so the app reads the drive over file sharing (SMB), as a computer does.
-The code is in `native/`: `DriveClient.java` talks to the drive and
-`DrivePlugin.java` connects it to the app. `scripts/patch-android.js` copies both
-into `android/` on every build. Mobile data can stay on: only the drive's own
-traffic is sent over its internet-less Wi-Fi.
+The code is in `native/`, which `scripts/patch-android.js` copies into `android/`
+on every build: `DriveClient` talks to the drive (listing, copying, backing up), `PhotoPeek` finds the small
+pictures cameras put inside photos and RAW files, `DriveStream` plays a video
+without copying it, `PhoneNet` chooses the connection, and `DrivePlugin` connects
+them to the app.
+
+The drive's Wi-Fi has no internet. While the phone is on it and mobile data is
+on, the website goes over mobile data and only the drive's own traffic uses the
+Wi-Fi. This needs Android 6 or later.
 
 **Drive settings and check** runs every check and shows a log with one button to
 copy all of it. The log never contains the drive's password.
@@ -130,11 +149,14 @@ galleries and orders are all on the website), so a new phone just needs:
 
 ## Field workflow
 
-1. **Before leaving Wi-Fi**: open the app once — sessions and the dashboard cache.
-2. At the shoot's end: open the client → **Upload for Culling** → pick from the
-   phone, or join the drive's Wi-Fi and tap **Open My Passport drive**. Photos group by capture time and check against the
-   shoot date.
-3. **Uploads** shows exactly how many MB the upload needs. Send it, then tap
+1. **Before leaving Wi-Fi**: open the app once, so the phone has the client list.
+2. At the shoot's end: put the camera's card in the drive, join the drive's Wi-Fi
+   and open **Drive**. Tap **Back up** if you want a copy on the drive. Then **View
+   photos**, tap **Select** beside the day, and **Send for culling**. Check the client for each shoot, then **Add to
+   Uploads**. (Or open the client → **Upload for Culling** to pick from the phone.)
+3. With mobile data on, tap **Upload now on mobile data**; it shows the exact MB
+   first. Without it, the photos wait on the phone and go by themselves the next
+   time the app is open on Wi-Fi with internet. When they are up, tap
    **Notify client** — they get the "choose your photos" email while you pack up.
 4. After editing in Lightroom Mobile: export full-quality JPEGs → open the
    client → **Deliver to Gallery** → pick the exports → upload → **Mark

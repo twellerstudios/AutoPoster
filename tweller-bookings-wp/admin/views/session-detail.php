@@ -758,7 +758,6 @@
             $packages_opts   = get_option( 'tweller_flow_2_packages', array() );
             $session_pkg     = $packages_opts[ $session->package_type ] ?? array();
             $pkg_included    = ( $session_pkg['images'] ?? 15 );
-            $price_per_photo = get_option( 'tweller_flow_2_culling_price_per_photo', 30 );
             ?>
             <div class="tf2-card tf2-mb-6" id="tf2-proof-manager">
                 <!-- Lightroom Workflow Info -->
@@ -798,7 +797,7 @@
                 <div style="background:#F8FAFC; border:1px solid #E5E7EB; border-radius:8px; padding:10px 14px; display:flex; gap:20px; flex-wrap:wrap; margin-bottom:14px; font-size:12px; color:#6B7280;">
                     <span><strong style="color:#374151;">Package:</strong> <?php echo esc_html( $session_pkg['name'] ?? ucfirst( $session->package_type ) ); ?></span>
                     <span><strong style="color:#374151;">Included:</strong> <?php echo $pkg_included; ?> photos</span>
-                    <span><strong style="color:#374151;">Extra photo rate:</strong> $<?php echo $price_per_photo; ?> TTD each</span>
+                    <span><strong style="color:#374151;">Extra photos:</strong> <?php echo esc_html( TwellerFlow2_Studio::extra_prices_text() ); ?></span>
                 </div>
 
                 <!-- Proof thumbnails -->
@@ -851,7 +850,7 @@
                     <div style="background:#FEF9EC; border:1px solid #FCD34D; border-radius:8px; padding:12px 16px; font-size:13px;">
                         <strong style="color:#92400E;">Extra photos:</strong>
                         <?php $tf2_ex = TwellerFlow2_Studio::extras_state( $session->id ); ?>
-                        <?php echo $tf2_ex['tier'] === 'bundle' ? 'every photo' : ( (int) $tf2_ex['extra_count'] . ' × TT$' . esc_html( number_format( $tf2_ex['price_each'], 2 ) ) ); ?>
+                        <?php echo $tf2_ex['tier'] === 'bundle' ? 'every photo' : ( (int) $tf2_ex['extra_count'] . ' extra' ); ?>
                         = <strong style="color:#92400E;">TT$<?php echo esc_html( number_format( $tf2_ex['amount'], 2 ) ); ?> additional</strong>
                         <?php echo $tf2_ex['paid'] ? '· <strong style="color:#15803D;">paid</strong>' : ''; ?>
                     </div>

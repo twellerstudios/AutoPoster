@@ -313,9 +313,6 @@ class TwellerFlow2_Admin {
                     'old_price' => floatval( $row['old_price'] ?? 0 ),
                     'badge'     => substr( sanitize_text_field( $row['badge'] ?? '' ), 0, 30 ),
                     'features'  => array_values( $features ),
-                    // Tweller Studio: extra-photo sales in the culling portal
-                    'extra_price'      => max( 0, floatval( $row['extra_price'] ?? TwellerFlow2_Studio::DEFAULT_EXTRA_PRICE ) ),
-                    'all_photos_price' => max( 0, floatval( $row['all_photos_price'] ?? 0 ) ),
                 );
             }
 
@@ -350,6 +347,11 @@ class TwellerFlow2_Admin {
             }
             if ( ! empty( $session_types ) ) {
                 update_option( 'tweller_flow_2_session_types', $session_types );
+            }
+            if ( isset( $_POST['extra_prices'] ) && is_array( $_POST['extra_prices'] ) ) {
+                $extra_prices = array();
+                foreach ( array( 1, 5, 10 ) as $n ) $extra_prices[ $n ] = max( 0, floatval( $_POST['extra_prices'][ $n ] ?? 0 ) );
+                update_option( 'tweller_extra_photo_prices', $extra_prices );
             }
 
             wp_redirect( admin_url( 'admin.php?page=tweller-flow-2-offerings&saved=1' ) );
@@ -463,7 +465,6 @@ class TwellerFlow2_Admin {
             ));
             update_option( 'tweller_flow_2_banking', sanitize_textarea_field( $_POST['banking_info'] ) );
             update_option( 'tweller_flow_2_wipay_url', esc_url_raw( $_POST['wipay_url'] ?? '' ) );
-            update_option( 'tweller_flow_2_culling_price_per_photo', max( 1, intval( $_POST['culling_price_per_photo'] ?? 30 ) ) );
             update_option( 'tweller_flow_2_review_url', esc_url_raw( $_POST['review_url'] ?? 'https://g.page/r/CbntSRvzXVrSEBM/review' ) );
             update_option( 'tweller_flow_2_delivery_days', intval( $_POST['delivery_days'] ) );
             update_option( 'tweller_flow_2_tracker_page', esc_url_raw( $_POST['tracker_page_url'] ) );

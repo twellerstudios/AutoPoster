@@ -14,6 +14,19 @@
         <?php wp_nonce_field( 'tweller_flow_2_save_offerings' ); ?>
         <input type="hidden" name="tweller_flow_2_save_offerings" value="1">
 
+        <!-- ══════════ EXTRA PHOTOS ══════════ -->
+        <div class="tf2-card tf2-mb-6">
+            <h2 style="margin:0 0 6px;">Extra photos</h2>
+            <p class="tf2-description">What clients pay for photos beyond their package when they choose their photos. The website always charges the cheapest mix. 0 = not offered.</p>
+            <div class="tf2-off-grid">
+                <?php foreach ( TwellerFlow2_Studio::extra_prices() as $n => $price ) : ?>
+                <label><?php echo (int) $n === 1 ? '1 photo' : (int) $n . ' photos'; ?> (TTD)
+                    <input type="number" step="0.01" min="0" name="extra_prices[<?php echo (int) $n; ?>]" value="<?php echo esc_attr( $price ); ?>">
+                </label>
+                <?php endforeach; ?>
+            </div>
+        </div>
+
         <!-- ══════════ PACKAGES ══════════ -->
         <div class="tf2-card tf2-mb-6">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
@@ -58,13 +71,6 @@
                             </label>
                             <label>Max people
                                 <input type="number" min="1" name="pk[<?php echo esc_attr( $key ); ?>][members]" value="<?php echo esc_attr( $pkg['members'] ?? 1 ); ?>">
-                            </label>
-                            <?php $tf2_bundle_default = TwellerFlow2_Studio::default_bundles()[ $key ] ?? 0; ?>
-                            <label>Extra photo price (TTD, each)
-                                <input type="number" step="0.01" min="0" name="pk[<?php echo esc_attr( $key ); ?>][extra_price]" value="<?php echo esc_attr( $pkg['extra_price'] ?? TwellerFlow2_Studio::DEFAULT_EXTRA_PRICE ); ?>">
-                            </label>
-                            <label>"Every photo" price (TTD, 0 = not offered)
-                                <input type="number" step="0.01" min="0" name="pk[<?php echo esc_attr( $key ); ?>][all_photos_price]" value="<?php echo esc_attr( $pkg['all_photos_price'] ?? $tf2_bundle_default ); ?>">
                             </label>
                         </div>
                         <label class="tf2-off-features">Features shown on the card (one per line)
@@ -260,8 +266,6 @@
                         '<label>Duration (minutes)<input type="number" min="5" name="pk[' + id + '][duration]" value="60"></label>' +
                         '<label>Edited images (999 = unlimited)<input type="number" min="0" name="pk[' + id + '][images]" value="10"></label>' +
                         '<label>Max people<input type="number" min="1" name="pk[' + id + '][members]" value="4"></label>' +
-                        '<label>Extra photo price (TTD, each)<input type="number" step="0.01" min="0" name="pk[' + id + '][extra_price]" value="50"></label>' +
-                        '<label>"Every photo" price (TTD, 0 = not offered)<input type="number" step="0.01" min="0" name="pk[' + id + '][all_photos_price]" value="0"></label>' +
                     '</div>' +
                     '<label class="tf2-off-features">Features shown on the card (one per line)' +
                         '<textarea name="pk[' + id + '][features]" rows="4"></textarea>' +

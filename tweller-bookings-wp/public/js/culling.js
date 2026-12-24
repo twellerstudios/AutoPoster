@@ -28,7 +28,7 @@
     var state = {
         proofs: [],
         selected: [],          // proof ids in the order chosen
-        pricing: { included: 10, unlimited: false, extra_each: 50, bundle_price: 0 },
+        pricing: { included: 10, unlimited: false, extra_prices: { 1: 50, 5: 200, 10: 350 } },
         extras: null,
         submitted: false,
         filter: 'all',
@@ -56,8 +56,7 @@
         zoom: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M15.5 15.5L20 20M10.5 7.8v5.4M7.8 10.5h5.4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>',
         star: '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 3.6l2.5 5.2 5.7.8-4.1 4 1 5.6L12 16.6l-5.1 2.6 1-5.6-4.1-4 5.7-.8z" fill="currentColor"/></svg>',
         prev: '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        next: '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        close: '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
+        next: '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     };
 
     function esc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -118,20 +117,6 @@
 
             if (!state.proofs.length) return fail('Your photos are not uploaded yet. Please check back soon.', false);
 
-            // The header shows the real "every photo" price for this session (it is
-            // never more than the extras one by one, and hidden when everything is included).
-            var deal = $('tc-price-bundle');
-            var line = $('tc-price-line-bundle');
-            var b = priceFor(0, true).amount;
-            if (deal) {
-                if (b > 0) deal.querySelector('dd').textContent = ttd(b) + ' extra';
-                else deal.hidden = true;
-            }
-            if (line) {
-                if (b > 0) line.textContent = 'every photo ' + ttd(b);
-                else line.hidden = true;
-            }
-
             if (!state.submitted && !state.selected.length) {
                 // Hearts the client gave on the studio tablet start out chosen.
                 state.proofs.forEach(function (p) { if (p.client_heart) state.selected.push(p.id); });
@@ -147,7 +132,7 @@
     // Photo links expire after some hours. If one stops loading because the page
     // was left open, fetch new links once and put them in place.
     var renewedAt = 0;
-    portal.addEventListener('error', function (e) {
+    function renewLinks(e) {
         if (!e.target || e.target.tagName !== 'IMG' || !state.proofs.length || Date.now() - renewedAt < 60000) return;
         renewedAt = Date.now();
         var old = {};
@@ -161,7 +146,8 @@
                 if (was) im.src = was[0][was[1]];
             });
         }).catch(function () {});
-    }, true);
+    }
+    portal.addEventListener('error', renewLinks, true);
 
     function fail(msg, canRetry) {
         el.errorText.textContent = msg;
@@ -193,30 +179,55 @@
 
     // ── Pricing ────────────────────────────────────────
 
+    // Extras are sold as one, five or ten. The cheapest mix is always charged.
+    function packs() {
+        var p = state.pricing.extra_prices || { 1: state.pricing.extra_each };
+        return [1, 5, 10].map(function (n) { return { n: n, price: Number(p[n]) || 0 }; }).filter(function (x) { return x.price > 0; });
+    }
+
+    var costs = [0];
+    function costOf(extra) {
+        var ps = packs();
+        for (var i = costs.length; i <= extra; i++) {
+            costs[i] = ps.length ? Math.min.apply(null, ps.map(function (x) { return costs[Math.max(0, i - x.n)] + x.price; })) : 0;
+        }
+        return costs[extra];
+    }
+
+    /** How many extras the same money pays for: four singles cost as much as a five, so five. */
+    function covered(extra) {
+        var most = Math.max(0, state.proofs.length - state.pricing.included);
+        while (extra && extra < most && costOf(extra + 1) <= costOf(extra)) extra++;
+        return extra;
+    }
+
+    function packText() {
+        return packs().map(function (x) { return x.n + ' for ' + ttd(x.price); }).join(', ');
+    }
+
+    /** The next five or ten when it brings the price of each photo down: { more, extra, add }. */
+    function nextPack(extra) {
+        var most = Math.max(0, state.proofs.length - state.pricing.included), one = costOf(1);
+        for (var to = extra + 1; to <= Math.min(most, extra + 5); to++) {
+            var add = costOf(to) - costOf(extra);
+            if (to % 5 === 0 && add < (to - extra) * one) return { more: to - extra, extra: to, add: add };
+        }
+        return null;
+    }
+
     function priceFor(count, bundle) {
         var p = state.pricing;
         if (p.unlimited) return { extra: 0, amount: 0, tier: 'none' };
-        if (bundle && p.bundle_price > 0) {
-            // never more than buying every extra one by one; free when everything fits the package
-            var all = Math.max(0, state.proofs.length - p.included);
-            var amt = all === 0 ? 0 : (p.extra_each > 0 ? Math.min(p.bundle_price, all * p.extra_each) : p.bundle_price);
-            return { extra: all, amount: amt, tier: all ? 'bundle' : 'none' };
-        }
-        var extra = Math.max(0, count - p.included);
-        return { extra: extra, amount: extra * p.extra_each, tier: extra ? 'per_photo' : 'none' };
+        var extra = Math.max(0, (bundle ? state.proofs.length : count) - p.included);
+        return { extra: extra, amount: costOf(extra), tier: extra ? (bundle ? 'bundle' : 'per_photo') : 'none' };
     }
 
     function bundleOffered(count) {
-        var p = state.pricing;
-        return !p.unlimited && p.bundle_price > 0 && count < state.proofs.length && priceFor(count, true).amount > 0;
+        return !state.pricing.unlimited && count < state.proofs.length && priceFor(count, true).amount > 0;
     }
 
     function bundleBetter(count) {
         return bundleOffered(count) && priceFor(count, false).amount >= priceFor(count, true).amount;
-    }
-
-    function bundleClose(count) {
-        return bundleOffered(count) && priceFor(count, false).amount >= priceFor(count, true).amount * 0.6;
     }
 
     // ── Grid ───────────────────────────────────────────
@@ -329,14 +340,13 @@
             html = '<span><b>' + plural(n, 'photo') + '</b> chosen</span>';
         } else if (n <= p.included) {
             html = '<span><b>' + n + ' of ' + p.included + '</b> included photos chosen</span>';
-            if (n === p.included && p.extra_each > 0) html += '<span class="tc-dock__sub">Choose more for ' + ttd(p.extra_each) + ' each</span>';
+            if (n === p.included && n < state.proofs.length && packs().length) html += '<span class="tc-dock__sub">Want more? ' + packText() + '</span>';
         } else {
-            html = '<span><b>' + p.included + ' included + ' + plural(q.extra, 'extra') + '</b> <span class="tc-dock__amt">' + ttd(q.amount) + '</span></span>';
-        }
-        if (bundleBetter(n)) {
-            html += '<span class="tc-dock__deal">Every photo (' + state.proofs.length + ') is ' + ttd(priceFor(n, true).amount) + ', no more than ' + ttd(q.amount) + '. You can choose it on the next step.</span>';
-        } else if (bundleClose(n)) {
-            html += '<span class="tc-dock__deal">Or keep all ' + state.proofs.length + ' photos for ' + ttd(priceFor(n, true).amount) + '.</span>';
+            // The range grows with what they are paying for
+            var room = covered(q.extra), next = nextPack(q.extra);
+            html = '<span><b>' + (room > q.extra ? n + ' of ' + (p.included + room) + ' photos' : plural(n, 'photo')) + '</b> · ' + plural(q.extra, 'extra') + ' <span class="tc-dock__amt">' + ttd(q.amount) + '</span></span>';
+            if (room > q.extra) html += '<span class="tc-dock__deal">Choose ' + (room - q.extra) + ' more at no extra cost' + (bundleBetter(n) ? '. That is every photo.' : '.') + '</span>';
+            else if (next) html += '<span class="tc-dock__deal">' + next.more + ' more for ' + ttd(next.add) + ' makes ' + next.extra + ' extras for ' + ttd(costOf(next.extra)) + '.</span>';
         }
         var before = el.dockStatus.textContent;
         el.dockStatus.innerHTML = html;
@@ -484,14 +494,14 @@
     function renderMore(ex) {
         var rest = remaining();
         var p = state.pricing;
-        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || (p.extra_each <= 0 && p.bundle_price <= 0)) { show(el.more, false); return; }
+        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || !packs().length) { show(el.more, false); return; }
         var free = Math.max(0, p.included - state.selected.length);
         var bundleAdd = addonQuote(0, true);
         var lede = rest.length === 1 ? 'Tap your other photo to add it' : 'Tap any of your other ' + rest.length + ' photos to add them';
-        if (free) lede += '. Your package still has room for ' + plural(free, 'more photo') + ' at no cost' + (p.extra_each > 0 ? ', then ' + ttd(p.extra_each) + ' each' : '');
-        else if (p.extra_each > 0) lede += ' for ' + ttd(p.extra_each) + ' each';
+        if (free) lede += '. Your package still has room for ' + plural(free, 'more photo') + ' at no cost, then extras are ' + packText();
+        else lede += ': ' + packText();
         lede += '.';
-        if (p.bundle_price > 0 && bundleAdd > 0) lede += ' Or keep every photo for ' + ttd(bundleAdd) + ' more.';
+        if (bundleAdd > 0) lede += ' Or keep every photo for ' + ttd(bundleAdd) + ' more.';
         el.moreLede.textContent = lede;
         el.moreGrid.innerHTML = '';
         rest.forEach(function (proof) {
@@ -523,11 +533,10 @@
             item.querySelector('.tc-tile__num').textContent = idx >= 0 ? idx + 1 : '';
         });
         var n = state.more.length;
-        var p = state.pricing;
         var html = '';
         var cost = addonQuote(n, false);
         if (n) html += '<button type="button" class="tc-btn tc-btn--primary" data-add="some">Add ' + plural(n, 'photo') + ' · ' + (cost ? ttd(cost) : 'included') + '</button>';
-        if (p.bundle_price > 0 && addonQuote(0, true) > 0) html += '<button type="button" class="tc-btn ' + (n ? 'tc-btn--quiet' : 'tc-btn--primary') + '" data-add="all">Keep every photo · ' + ttd(addonQuote(0, true)) + '</button>';
+        if (addonQuote(0, true) > 0) html += '<button type="button" class="tc-btn ' + (n ? 'tc-btn--quiet' : 'tc-btn--primary') + '" data-add="all">Keep every photo · ' + ttd(addonQuote(0, true)) + '</button>';
         el.moreActions.innerHTML = html;
     }
 
@@ -590,6 +599,8 @@
         if (!lb) buildLightbox();
         lb.hidden = false;
         document.body.classList.add('tc-noscroll');
+        // The phone's own Back closes the photo instead of leaving the page
+        history.pushState({ tcPhoto: 1 }, '');
         paintLightbox();
         lb.querySelector('.tc-lb__close').focus();
     }
@@ -602,7 +613,7 @@
         lb.setAttribute('aria-modal', 'true');
         lb.setAttribute('aria-label', 'Photo viewer');
         lb.innerHTML =
-            '<button type="button" class="tc-lb__close" aria-label="Close">' + ICON.close + '</button>' +
+            '<div class="tc-lb__top"><button type="button" class="tc-lb__close">' + ICON.prev + 'Back to photos</button><span class="tc-lb__count"></span></div>' +
             '<button type="button" class="tc-lb__nav tc-lb__nav--prev" aria-label="Previous photo">' + ICON.prev + '</button>' +
             '<div class="tc-lb__stage">' +
                 '<img class="tc-lb__img" alt="" draggable="false">' +
@@ -611,9 +622,12 @@
                     '<span class="tc-lb__label tc-lb__label--before">As shot</span><span class="tc-lb__label tc-lb__label--after">Edited preview</span>' : '') +
             '</div>' +
             '<button type="button" class="tc-lb__nav tc-lb__nav--next" aria-label="Next photo">' + ICON.next + '</button>' +
-            '<div class="tc-lb__foot"><span class="tc-lb__count"></span><button type="button" class="tc-btn tc-lb__select"></button></div>' +
+            '<div class="tc-lb__foot"><button type="button" class="tc-btn tc-lb__select"></button></div>' +
             (hasPreset ? '<p class="tc-lb__hint">Drag across the photo to compare it with our edited look. Final retouching is done by hand.</p>' : '');
-        portal.appendChild(lb);
+        // On the page itself: inside the portal the site's own header could cover the Back button
+        document.body.appendChild(lb);
+        protect(lb);
+        lb.addEventListener('error', renewLinks, true);
 
         if (hasPreset) {
             var stage = lb.querySelector('.tc-lb__stage');
@@ -639,7 +653,7 @@
             if (!proof) return;
             if (state.submitted) toggleMore(proof.id); else toggle(proof.id);
         });
-        lb.addEventListener('click', function (e) { if (e.target === lb) closeLightbox(); });
+        lb.addEventListener('click', function (e) { if (e.target === lb || e.target.classList.contains('tc-lb__foot')) closeLightbox(); });
         document.addEventListener('keydown', function (e) {
             if (!lb || lb.hidden) return;
             if (e.key === 'Escape') closeLightbox();
@@ -685,9 +699,18 @@
     }
 
     function closeLightbox() {
-        if (!lb) return;
+        if (!lb || lb.hidden) return;
+        if (history.state && history.state.tcPhoto) history.back(); else hideLightbox();
+    }
+    window.addEventListener('popstate', hideLightbox);
+    if (history.state && history.state.tcPhoto) history.replaceState(null, '');   // refreshed while a photo was open
+
+    function hideLightbox() {
+        if (!lb || lb.hidden) return;
         lb.hidden = true;
         document.body.classList.remove('tc-noscroll');
+        var proof = lbList[lbIndex], at = proof && portal.querySelector('.tc-grid .tc-tile[data-id="' + proof.id + '"]');
+        if (at && at.offsetParent) { at.scrollIntoView({ block: 'nearest' }); at.focus({ preventScroll: true }); }
     }
 
     // ── Backdrops: which one goes on which photo ─────────
@@ -812,8 +835,10 @@
     }
 
     // Basic image protection
-    portal.addEventListener('contextmenu', function (e) { if (e.target.tagName === 'IMG') e.preventDefault(); });
-    portal.addEventListener('dragstart', function (e) { if (e.target.tagName === 'IMG') e.preventDefault(); });
+    function protect(box) {
+        ['contextmenu', 'dragstart'].forEach(function (ev) { box.addEventListener(ev, function (e) { if (e.target.tagName === 'IMG') e.preventDefault(); }); });
+    }
+    protect(portal);
 
     load();
 })();

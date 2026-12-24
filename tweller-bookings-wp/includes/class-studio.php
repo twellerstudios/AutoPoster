@@ -9,7 +9,7 @@
  * it, and Lightroom matches RAWs by it.
  *
  * Pricing (TTD): extra retouched photos at a per-photo price (default 50),
- * or every photo from the session for a package's "all photos" price
+ * by ones, fives and tens, or every photo from the session priced the same way
  * (defaults: Mini / Christmas Mini 200, Full / Christmas Full 400; other
  * packages off until set in Offerings).
  *
@@ -29,12 +29,36 @@ class TwellerFlow2_Studio {
     const FLAGS               = array( 'studio_pick', 'client_heart' );
     const NS                  = 'tweller-flow-2/v1';
 
-    /**
-     * Default "every photo" prices per package key (0 / missing = not offered).
-     * Mini and Full, studio and Christmas; editable per package in Offerings.
-     */
-    public static function default_bundles() {
-        return array( 'mini' => 200, 'full' => 400, 'xmas_mini' => 200, 'xmas_full' => 400 );
+    /** What extra photos cost, for every package: one, five, ten. Changed in Offerings. */
+    public static function extra_prices() {
+        $saved = (array) get_option( 'tweller_extra_photo_prices', array() );
+        $out   = array();
+        foreach ( array( 1 => self::DEFAULT_EXTRA_PRICE, 5 => 200, 10 => 350 ) as $n => $price ) {
+            $out[ $n ] = max( 0, (float) ( $saved[ $n ] ?? $price ) );
+        }
+        return $out;
+    }
+
+    /** The least $n extra photos can cost: 3 = three singles, 5 = one five, 12 = a ten and two singles. */
+    public static function extras_cost( $n, $prices = null ) {
+        $prices = array_filter( $prices ?: self::extra_prices() );
+        $cost   = array( 0.0 );
+        for ( $i = 1; $i <= $n; $i++ ) {
+            $ways = array();
+            foreach ( $prices as $size => $price ) $ways[] = $cost[ max( 0, $i - $size ) ] + $price;
+            $cost[ $i ] = $ways ? min( $ways ) : 0.0;
+        }
+        return round( $cost[ max( 0, (int) $n ) ], 2 );
+    }
+
+    /** "TT$50 for one, 5 for TT$200, 10 for TT$350", or '' when extras are not sold. */
+    public static function extra_prices_text() {
+        $bits = array();
+        foreach ( array_filter( self::extra_prices() ) as $n => $price ) {
+            $money  = 'TT$' . number_format( $price, floor( $price ) == $price ? 0 : 2 );
+            $bits[] = $n === 1 ? $money . ' for one' : $n . ' for ' . $money;
+        }
+        return implode( ', ', $bits );
     }
 
     public static function init() {
@@ -102,21 +126,19 @@ class TwellerFlow2_Studio {
 
     /**
      * What this session's extras cost.
-     * @return array{included:int,unlimited:bool,extra_each:float,bundle_price:float,package_name:string}
+     * @return array{included:int,unlimited:bool,extra_each:float,extra_prices:object,bundle_price:float,package_name:string}
      */
     public static function pricing( $session ) {
         $pkg      = self::package( $session );
         $included = (int) ( $pkg['images'] ?? 15 ) + (int) TwellerFlow2_Culling::FREEBIES;
-        $extra    = ( isset( $pkg['extra_price'] ) && $pkg['extra_price'] !== '' )
-            ? (float) $pkg['extra_price']
-            : (float) get_option( 'tweller_flow_2_extra_photo_price', self::DEFAULT_EXTRA_PRICE );
-        $bundles  = self::default_bundles();
-        $bundle   = isset( $pkg['all_photos_price'] ) ? (float) $pkg['all_photos_price'] : (float) ( $bundles[ $session->package_type ] ?? 0 );
+        $prices   = self::extra_prices();
+        $over     = max( 0, TwellerFlow2_Culling::count_proofs( $session->id ) - $included );
         $out = array(
             'included'     => $included,
             'unlimited'    => $included >= 999,
-            'extra_each'   => max( 0, $extra ),
-            'bundle_price' => max( 0, $bundle ),
+            'extra_each'   => $prices[1],
+            'extra_prices' => (object) $prices,               // for 1, 5 and 10 extras
+            'bundle_price' => self::extras_cost( $over ),     // keeping every photo of this session
             'package_name' => (string) ( $pkg['name'] ?? ucfirst( (string) $session->package_type ) ),
             'currency'     => 'TTD',
         );
@@ -125,26 +147,22 @@ class TwellerFlow2_Studio {
 
     /**
      * Price a selection. $bundle = the client chose "every photo".
-     * The per-photo price is charged for what they picked; the portal offers
-     * the bundle whenever it is the better deal, but never switches silently.
+     * Extras cost the best mix of ones, fives and tens; every photo is priced the same way.
      */
     public static function quote( $session, $count, $bundle, $proof_count ) {
         $p = self::pricing( $session );
         if ( $p['unlimited'] ) {
             return array( 'tier' => 'none', 'extra' => 0, 'amount' => 0.0, 'pricing' => $p );
         }
-        if ( $bundle && $p['bundle_price'] > 0 ) {
-            // "Every photo" never costs more than buying every extra one by one,
-            // and is free when the whole session fits in the package.
+        if ( $bundle ) {
             $all_extra = max( 0, (int) $proof_count - $p['included'] );
-            $amount    = $all_extra === 0 ? 0.0 : ( $p['extra_each'] > 0 ? min( $p['bundle_price'], $all_extra * $p['extra_each'] ) : $p['bundle_price'] );
-            return array( 'tier' => $all_extra ? 'bundle' : 'none', 'extra' => $all_extra, 'amount' => round( $amount, 2 ), 'pricing' => $p );
+            return array( 'tier' => $all_extra ? 'bundle' : 'none', 'extra' => $all_extra, 'amount' => self::extras_cost( $all_extra ), 'pricing' => $p );
         }
         $extra = max( 0, (int) $count - $p['included'] );
         return array(
             'tier'    => $extra > 0 ? 'per_photo' : 'none',
             'extra'   => $extra,
-            'amount'  => round( $extra * $p['extra_each'], 2 ),
+            'amount'  => self::extras_cost( $extra ),
             'pricing' => $p,
         );
     }
@@ -373,7 +391,8 @@ class TwellerFlow2_Studio {
             'today'       => current_time( 'Y-m-d' ),
             'now'         => current_time( 'mysql' ),
             'wipay'       => class_exists( 'TwellerFlow2_WiPay' ) && TwellerFlow2_WiPay::is_enabled(),
-            'extra_price' => (float) get_option( 'tweller_flow_2_extra_photo_price', self::DEFAULT_EXTRA_PRICE ),
+            'extra_price' => self::extra_prices()[1],
+            'extra_prices' => (object) self::extra_prices(),
             'packages'    => array_map( function ( $p ) { return array( 'name' => $p['name'] ?? '', 'images' => (int) ( $p['images'] ?? 0 ) ); }, (array) get_option( 'tweller_flow_2_packages', array() ) ),
             'session_types' => array_map( function ( $t ) { return $t['name'] ?? ''; }, (array) get_option( 'tweller_flow_2_session_types', array() ) ),
         ) );

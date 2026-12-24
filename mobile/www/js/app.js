@@ -276,11 +276,15 @@
     function taskFor(code, type) { return state.tasks.filter(function (t) { return t.code === code && t.type === type; })[0]; }
     function keepAwake() { TwellerWD.awake(!!(state.tasks.length || state.up || state.backup)); }
 
+    /** Its photos are going up as they are made ready, so the upload is the one thing to show. */
+    function inUpload(t) { return !!(t.feed && state.up && state.up.feed === t.feed); }
+    /** The upload that is still getting photos for this client, or null. */
+    function feedFor(key) { var f = state.up && state.up.feed; return f && f.key === key ? f : null; }
     function taskText(t) { return t.text + ' ' + Math.min(t.at + 1, t.of) + ' of ' + t.of; }
     function taskPart(t) { return t.of ? Math.min(1, (t.at + (t.part || 0)) / t.of) : 0; }
 
     function nowRows() {
-        var rows = state.tasks.map(function (t) { return { k: 't' + t.id, title: taskText(t), sub: t.client, part: taskPart(t), pic: t.pic, go: t.go || 'queue' }; });
+        var rows = state.tasks.filter(function (t) { return !inUpload(t); }).map(function (t) { return { k: 't' + t.id, title: taskText(t), sub: t.client, part: taskPart(t), pic: t.pic, go: t.go || 'queue' }; });
         var up = state.up, b = state.backup;
         if (up) rows.push({ k: 'up', title: up.stop === 'user' ? 'Stopping...' : 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of, sub: up.item ? (up.item.client || up.item.code) + ' · ' + TYPES[up.item.type || 'proof'].name : '', part: (up.at + (up.part || 0)) / up.of, pic: up.pic, go: 'queue' });
         if (b) rows.push({ k: 'b', title: 'Backing up ' + Math.min(b.done + 1, b.of) + ' of ' + b.of, sub: 'SD card to the drive', part: parseInt(b.text(), 10) / 100 || 0, go: 'drive' });
@@ -1576,6 +1580,8 @@
     /** What this phone is doing for a client right now: { text, part }, or null. */
     function doingFor(code, type) {
         var task = taskFor(code, type), up = state.up, q = state.q[code + '|' + type];
+        var feed = feedFor(code + '|' + type);
+        if (feed) return { text: 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of, part: up.of ? Math.min(1, (up.at + (up.part || 0)) / up.of) : 0 };
         if (task) return { text: taskText(task), part: taskPart(task) };
         if (!q || !q.wait && !q.error) return null;
         var all = q.wait + q.done + q.error;
@@ -2323,7 +2329,7 @@
 
         var card = el(
             '<div class="card"><div class="card__title">Add proofs</div>' +
-                '<p class="hint" style="margin-top:0;">Photos are resized on this phone, then the website compresses further and adds the Tweller watermark. Grouped by capture time so a card with several shoots on it sorts itself out.</p>' +
+                '<p class="hint" style="margin-top:0;">Photos on this phone go straight up, made smaller on the way. The website adds the Tweller watermark. Grouped by capture time so a card with several shoots on it sorts itself out.</p>' +
                 '<button class="btn btn--dark" id="btn-phone">' + ICONS.gallery + ' Pick from this phone</button>' +
                 '<button class="btn btn--ghost" id="btn-wd">Open My Passport drive</button>' +
                 '<input type="file" id="file-input" accept="image/jpeg,image/jpg" multiple style="display:none;">' +
@@ -3221,7 +3227,7 @@
             var n = g.items.length;
             var card = el('<div class="card grp-card"><div class="grp__head"><span class="grp__title">' + nPhotos(n) + '</span><span class="grp__time">' +
                 esc((g.start ? fmtDateShort(dayOf(g.start)) + ' · ' : '') + fmtTime(g.start) + (fmtTime(g.end) !== fmtTime(g.start) ? '–' + fmtTime(g.end) : '')) + '</span></div>' +
-                '<div class="grp__pics"></div><div class="grp__who"></div><button class="btn">Add to Uploads</button><div class="grp__next"></div></div>');
+                '<div class="grp__pics"></div><div class="grp__who"></div><button class="btn">' + (g.items.every(function (i) { return i.file; }) ? 'Upload ' + nPhotos(n) : 'Add to Uploads') + '</button><div class="grp__next"></div></div>');
             g.raws = g.items.map(function (i) { return i.rawFile; }).filter(Boolean);
             if (g.raws.length) {
                 var too = el('<label class="grp__raws"><input type="checkbox"><span><strong>Upload the RAWs too</strong><br>' + count(g.raws.length, 'file') + ', ' + fmtGB(g.raws.reduce(function (a, f) { return a + f.size; }, 0)) + '. Or only the client’s picks, later.</span></label>');
@@ -3271,14 +3277,26 @@
 
     async function queueProofGroup(group, btn, session, next) {
         var code = session.tracking_code;
-        if (taskFor(code, 'proof')) { toast('Photos of ' + session.client_name + ' are being copied already. Wait for those first.', 5000); return; }
+        if (taskFor(code, 'proof')) { toast('Photos of ' + session.client_name + ' are being added already. Wait for those first.', 5000); return; }
+        // Photos that are on this phone already are not copied: each one is made small and goes straight up.
+        var onPhone = group.items.every(function (i) { return i.file; }), feed = null, sending = null;
         btn.disabled = true;
         next.innerHTML = '';
-        var task = startTask({ text: 'Copying to this phone', client: session.client_name, of: group.items.length, code: code, type: 'proof' });
+        if (onPhone && !state.up) {
+            var road = await connectionType();
+            if (road !== 'none' && (road !== 'cellular' || confirm('You are on mobile data.' + (state.settings.wifiOnly ? ' "Upload on Wi-Fi only" is on.' : '') +
+                '\n\nThis upload is up to about ' + Math.max(1, Math.ceil(group.items.length / 2)) + ' MB. Upload now?\n\nCancel keeps them in Uploads until there is Wi-Fi.'))) feed = startFeed(code + '|proof', group.items.length);
+        }
+        var task = startTask({ text: onPhone ? 'Getting ready' : 'Copying to this phone', pill: onPhone ? 'Getting ready' : 'Copying', client: session.client_name, of: group.items.length, code: code, type: 'proof', feed: feed });
+        if (feed) {
+            // sendAll sets state.up at once, so the bar goes straight to "Uploading 1 of ..."
+            sending = sendAll(feed.items, road === 'cellular', true, feed);
+            btn.textContent = 'Uploading';
+        }
         function step(i, part) {
             task.at = i;
             task.part = part;
-            btn.textContent = taskText(task) + (part ? ' · ' + Math.floor(part * 100) + '%' : '');
+            if (!inUpload(task)) btn.textContent = taskText(task) + (part ? ' · ' + Math.floor(part * 100) + '%' : '');
             paintNow();
         }
 
@@ -3296,7 +3314,7 @@
 
             // A RAW on its own: the camera's large picture inside it, under the same name
             var name = item.raw ? item.name.replace(/\.[^.]+$/, '.JPG') : item.name;
-            if (existing.indexOf(name) !== -1 || queued.indexOf(name) !== -1) { skipped++; continue; }
+            if (existing.indexOf(name) !== -1 || queued.indexOf(name) !== -1) { skipped++; if (feed) feed.set(feed.of - 1); continue; }
 
             var source;
             try {
@@ -3310,7 +3328,7 @@
 
             var proof;
             try { proof = await TwellerApi.resizeForProof(source); }
-            catch (e) { failed++; problem = new Error(item.name + ' could not be opened.'); continue; }
+            catch (e) { failed++; problem = new Error(item.name + ' could not be opened.'); if (feed) feed.set(feed.of - 1); continue; }
             var fresh = {
                 type: 'proof',
                 code: code,
@@ -3321,7 +3339,7 @@
                 size: proof.size,
                 status: 'pending',
                 unchecked: unchecked,
-                auto: fromDrive || unchecked,
+                auto: fromDrive || unchecked || onPhone,
                 addedAt: Date.now()
             };
             try { fresh.id = await qPut(fresh); }
@@ -3334,28 +3352,41 @@
             await refreshBadge();
             intoCard(fresh);
             smallOf(fresh).then(function (u) { task.pic = u; }, function () {});
+            if (feed) feed.put(fresh);
         }
 
+        if (feed) feed.set(feed.items.length);
         endTask(task);
+        if (feed) feed.end();
         await refreshBadge();
         if (atQueue()) renderQueue();
         checkReady(code, 'proof');
-        if (!btn.isConnected) toast((added ? nPhotos(added) + ' from ' + session.client_name + ' added to Uploads.' : '') + (failed ? ' ' + failed + ' could not be copied. ' + problem.message : ''), 5000);
+        if (!btn.isConnected) toast((added ? nPhotos(added) + ' from ' + session.client_name + ' added to Uploads.' : '') + (failed ? ' ' + failed + (onPhone ? ' could not be added. ' : ' could not be copied. ') + problem.message : ''), 5000);
         if (failed) {
             btn.disabled = false;
-            btn.textContent = 'Get the other ' + failed;
-            next.appendChild(el('<p class="hint">' + added + ' are on this phone. ' + failed + ' could not be copied. ' + esc(problem.message) + '</p>'));
+            btn.textContent = (onPhone ? 'Try the other ' : 'Get the other ') + failed;
+            next.appendChild(el('<p class="hint">' + added + (onPhone ? ' added. ' + failed + ' could not be added. ' : ' are on this phone. ' + failed + ' could not be copied. ') + esc(problem.message) + '</p>'));
             autoSend();
             return;
         }
         btn.textContent = added ? added + ' added to Uploads' : 'Already in Uploads or on the website';
         if (!added) return;
 
+        if (feed && state.up && state.up.feed === feed) {
+            btn.textContent = 'Uploading ' + nPhotos(added);
+            next.appendChild(el('<p class="hint">You can leave this screen. The bar below shows how far it is.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
+            await sending;
+            var mine = (await qAll()).filter(function (i) { return keyOf(i) === code + '|proof'; });
+            btn.textContent = mine.some(function (i) { return i.status !== 'done'; }) ? 'Added to Uploads' : nPhotos(added) + ' uploaded';
+            next.innerHTML = '';
+            return;
+        }
+
         // What happens now, for the connection the phone is on
         var way = await connectionType();
         if (way === 'none') {
-            next.appendChild(el('<p class="hint">' + (added === 1 ? 'It is' : 'They are') + ' saved on this phone, so you can leave the drive. With no internet here, ' + (added === 1 ? 'it uploads' : 'they upload') + ' when you are back on your normal Wi-Fi and open the app.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
-        } else if (way === 'wifi' && (fromDrive || unchecked)) {
+            next.appendChild(el('<p class="hint">' + (added === 1 ? 'It is' : 'They are') + (onPhone ? ' in Uploads. With no internet here, ' : ' saved on this phone, so you can leave the drive. With no internet here, ') + (added === 1 ? 'it uploads' : 'they upload') + ' when you are back on your normal Wi-Fi and open the app.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
+        } else if (way === 'wifi' && (fromDrive || unchecked || onPhone)) {
             next.appendChild(el('<p class="hint">Uploading now. The bar below shows how far it is, on every screen.</p>'));
             autoSend();
         } else {
@@ -6372,17 +6403,18 @@
             card._paint();
         };
         card._paint = function () {
-            var task = taskFor(code, type), up = state.up && state.up.item && keyOf(state.up.item) === key ? state.up : null;
+            var feed = feedFor(key), task = feed ? null : taskFor(code, type), up = feed || state.up && state.up.item && keyOf(state.up.item) === key ? state.up : null;
+            var all = items.length + (feed ? feed.of - feed.items.length : 0);
             var done = items.filter(function (i) { return i.status === 'done'; }).length, bad = items.filter(function (i) { return i.status === 'error'; });
             var left = items.reduce(function (n, i) { return n + (i.status === 'done' ? 0 : i.size || 0); }, 0), noun = raw ? 'RAWs' : 'photos';
-            var is = task ? ['Copying', 'gold'] : up ? ['Uploading', 'blue'] : done === items.length ? ['Uploaded', 'green'] : bad.length && bad.length + done === items.length ? [bad.length + ' failed', 'red'] : ['Waiting', 'gray'];
+            var is = task ? [task.pill || 'Copying', 'gold'] : up ? ['Uploading', 'blue'] : done === items.length ? ['Uploaded', 'green'] : bad.length && bad.length + done === items.length ? [bad.length + ' failed', 'red'] : ['Waiting', 'gray'];
             var pill = card.querySelector('.pill');
             pill.className = 'pill pill--' + is[1];
             pill.textContent = is[0];
-            card.querySelector('.progress__bar').style.width = Math.round(100 * (task ? taskPart(task) : items.length ? (done + (up && up.part || 0)) / items.length : 0)) + '%';
-            card.querySelector('.progress').hidden = !task && done === items.length;
+            card.querySelector('.progress__bar').style.width = Math.round(100 * (task ? taskPart(task) : all ? (done + (up && up.part || 0)) / all : 0)) + '%';
+            card.querySelector('.progress').hidden = !task && done === all;
             card.querySelector('.job__line').textContent = (task ? taskText(task) + (task.part ? ' · ' + Math.floor(task.part * 100) + '%' : '') + (done ? '. ' : '') : '') +
-                (task && !done ? '' : done === items.length ? done + ' ' + noun + ' uploaded' : done + ' of ' + items.length + ' uploaded · ' + (raw ? fmtGB(left) : fmtMB(left)) + ' to go');
+                (task && !done ? '' : done === all ? done + ' ' + noun + ' uploaded' : done + ' of ' + all + ' uploaded' + (feed ? '' : ' · ' + (raw ? fmtGB(left) : fmtMB(left)) + ' to go'));
             var err = card.querySelector('.q-item__err');
             err.hidden = !bad.length;
             if (bad.length) err.textContent = bad[0].filename + ': ' + bad[0].error + (bad.length > 1 ? ' (and ' + (bad.length - 1) + ' more)' : '');
@@ -6428,6 +6460,7 @@
     function stopUp() {
         state.up.stop = 'user';
         if (state.up.part !== undefined) TwellerWD.stopUpload();
+        if (state.up.feed) state.up.feed.wake();
         paintUp();
     }
 
@@ -6446,9 +6479,18 @@
         return TwellerApi.uploadProof(item.code, item.blob, item.filename, item.original || item.filename);
     }
 
+    /** Photos that go up while the rest are still being made ready: put() each one, then end(). `of` is how many there will be. */
+    function startFeed(key, of) {
+        var f = { key: key, of: of, items: [], open: true, wake: function () {} };
+        f.set = function (n) { f.of = n; if (state.up && state.up.feed === f) { state.up.of = n; paintNow(); } };
+        f.put = function (i) { f.items.push(i); f.wake(); };
+        f.end = function () { f.open = false; f.wake(); };
+        return f;
+    }
+
     /** One after another, wherever the person is in the app. Stops, with the rest still waiting, when the internet goes. */
-    async function sendAll(items, mobileOk, quiet) {
-        var up = state.up = { at: 0, of: items.length, stop: '' }, ok = 0, failed = 0, onServer = 0, already = 0, onSite = {};
+    async function sendAll(items, mobileOk, quiet, feed) {
+        var up = state.up = { at: 0, of: feed ? feed.of : items.length, stop: '', feed: feed }, ok = 0, failed = 0, onServer = 0, already = 0, onSite = {};
         async function allowed() {
             var way = await connectionType();
             if (way === 'none') up.stop = 'net';
@@ -6456,12 +6498,14 @@
             return !up.stop;
         }
         // What clients are waiting for goes before the RAWs
-        items = items.filter(function (i) { return i.type !== 'raw'; }).concat(items.filter(function (i) { return i.type === 'raw'; }));
+        if (!feed) items = items.filter(function (i) { return i.type !== 'raw'; }).concat(items.filter(function (i) { return i.type === 'raw'; }));
         items.forEach(function (i) { i.status = 'pending'; delete i.error; });
         TwellerWD.askNotify();
         keepAwake();
         paintUp();
-        for (; up.at < items.length && await allowed(); up.at++) {
+        for (;; up.at++) {
+            while (feed && feed.open && up.at >= items.length && !up.stop) await new Promise(function (r) { feed.wake = r; });
+            if (up.at >= items.length || !await allowed()) break;
             var item = up.item = items[up.at], sent = null;
             smallOf(item).then(function (it, u) { if (up.item === it) { up.pic = u; paintNow(); } }.bind(null, item), function () {});
             paintUp();
@@ -6491,13 +6535,13 @@
             if (item.status === 'done') await noteJob(item);
             await refreshBadge();
             paintUp(item);
-            if (item.status !== 'pending' && !items.some(function (i) { return i.status === 'pending' && keyOf(i) === keyOf(item); })) await checkReady(item.code, item.type || 'proof');
+            if (item.status !== 'pending' && !(feed && feed.open) && !items.some(function (i) { return i.status === 'pending' && keyOf(i) === keyOf(item); })) await checkReady(item.code, item.type || 'proof');
             if (up.stop) break;
         }
         state.up = null;
         keepAwake();
         refreshBadge();
-        var left = items.filter(function (i) { return i.status === 'pending'; }).length, who = items[0].client;
+        var left = items.filter(function (i) { return i.status === 'pending'; }).length + (feed ? Math.max(0, feed.of - items.length) : 0), who = (items[0] || {}).client;
         var one = who && items.every(function (i) { return i.client === who; });
         if (ok || already || failed || !quiet) {
             var raw = items.every(function (i) { return i.type === 'raw'; });
@@ -6508,7 +6552,7 @@
         if (onServer) warnOnServer(onServer);
         if (activeTabName() === 'queue' && !navStack.length) renderQueue();
         // Added while these were going
-        if (!left && !failed) autoSend();
+        if (!left && !failed && !(feed && feed.open)) autoSend();
     }
 
     /** The Uploads screen and the bar follow along. */

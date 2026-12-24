@@ -423,7 +423,7 @@ class TwellerFlow2_Culling {
         }
 
         if ( $bundle ) {
-            if ( TwellerFlow2_Studio::pricing( $session )['bundle_price'] <= 0 ) {
+            if ( TwellerFlow2_Studio::extra_prices_text() === '' ) {
                 return new WP_Error( 'no_bundle', '"Every photo" is not offered for this package.', array( 'status' => 400 ) );
             }
             // Their own picks first (they keep their order), then everything else.
@@ -469,7 +469,7 @@ class TwellerFlow2_Culling {
         $wanted   = $bundle ? array_diff( $all, $current ) : array_intersect( array_map( 'intval', (array) $request->get_param( 'proof_ids' ) ), $all );
         $new      = array_values( array_diff( $wanted, $current ) );
         if ( ! $new ) return new WP_Error( 'nothing_new', 'Those photos are already in your selection.', array( 'status' => 400 ) );
-        if ( $bundle && TwellerFlow2_Studio::pricing( $session )['bundle_price'] <= 0 ) {
+        if ( $bundle && TwellerFlow2_Studio::extra_prices_text() === '' ) {
             return new WP_Error( 'no_bundle', '"Every photo" is not offered for this package.', array( 'status' => 400 ) );
         }
 
@@ -819,11 +819,11 @@ class TwellerFlow2_Culling {
                     <?php endif; ?>
                 </p>
                 <?php if ( ! $pricing['unlimited'] ) : ?>
-                <p class="tc-prices-line"><b><?php echo (int) $pricing['included']; ?> included</b><?php if ( $pricing['extra_each'] > 0 ) : ?> · extras <?php echo esc_html( $money( $pricing['extra_each'] ) ); ?> each<?php endif; ?><?php if ( $pricing['bundle_price'] > 0 ) : ?> · <span class="tc-gold" id="tc-price-line-bundle">every photo <?php echo esc_html( $money( $pricing['bundle_price'] ) ); ?></span><?php endif; ?></p>
+                <?php $extras = array_filter( (array) $pricing['extra_prices'] ); ?>
+                <p class="tc-prices-line"><b><?php echo (int) $pricing['included']; ?> included</b><?php if ( $extras ) : ?> · extras <?php echo esc_html( TwellerFlow2_Studio::extra_prices_text() ); ?><?php endif; ?></p>
                 <dl class="tc-prices" id="tc-prices">
                     <div><dt>Included</dt><dd><?php echo (int) $pricing['included']; ?> photos</dd></div>
-                    <?php if ( $pricing['extra_each'] > 0 ) : ?><div><dt>Extra photos</dt><dd><?php echo esc_html( $money( $pricing['extra_each'] ) ); ?> each</dd></div><?php endif; ?>
-                    <?php if ( $pricing['bundle_price'] > 0 ) : ?><div class="tc-prices__deal" id="tc-price-bundle"><dt>Every photo</dt><dd><?php echo esc_html( $money( $pricing['bundle_price'] ) ); ?> extra</dd></div><?php endif; ?>
+                    <?php foreach ( $extras as $n => $price ) : ?><div<?php echo (int) $n === 10 ? ' class="tc-prices__deal"' : ''; ?>><dt><?php echo (int) $n === 1 ? '1 extra photo' : (int) $n . ' extra photos'; ?></dt><dd><?php echo esc_html( $money( $price ) ); ?></dd></div><?php endforeach; ?>
                 </dl>
                 <?php endif; ?>
             </header>
@@ -928,8 +928,8 @@ class TwellerFlow2_Culling {
 
         $lines = "<p style='margin:6px 0; color:#3D3630;'><strong>{$pkg_name}:</strong> {$included} retouched photos included.</p>";
         if ( ! $pricing['unlimited'] ) {
-            if ( $pricing['extra_each'] > 0 ) $lines .= "<p style='margin:6px 0; color:#3D3630;'>Extra photos: " . self::ttd( $pricing['extra_each'] ) . " each.</p>";
-            if ( $pricing['bundle_price'] > 0 ) $lines .= "<p style='margin:6px 0; color:#3D3630;'>Or keep <strong>every photo</strong> from your session for " . self::ttd( $pricing['bundle_price'] ) . " extra.</p>";
+            $extras = TwellerFlow2_Studio::extra_prices_text();
+            if ( $extras ) $lines .= "<p style='margin:6px 0; color:#3D3630;'><strong>Extra photos:</strong> {$extras}.</p>";
         }
         $package_details = TwellerFlow2_Notifications::email_card( 'Your Package', $lines );
         $choose_button = "<div style='text-align:center; margin:30px 0;'>" . TwellerFlow2_Notifications::email_button( $culling_url, 'Choose My Photos' ) . "</div>";
@@ -1744,7 +1744,7 @@ class TwellerFlow2_Culling {
             }
             $what = $tier === 'bundle'
                 ? "<tr><td style='padding:6px 0;'>Every photo from your session</td><td style='padding:6px 0; text-align:right; color:#B0922F; font-weight:600;'>" . self::ttd( $extras['amount'] ) . "</td></tr>"
-                : "<tr><td style='padding:6px 0;'>Extra photos</td><td style='padding:6px 0; text-align:right; color:#B0922F; font-weight:600;'>{$extra_count} × " . self::ttd( $pricing['extra_each'] ) . "</td></tr>";
+                : "<tr><td style='padding:6px 0;'>Extra photos ({$extra_count})</td><td style='padding:6px 0; text-align:right; color:#B0922F; font-weight:600;'>" . self::ttd( $extras['amount'] ) . "</td></tr>";
             $paid_row = $extras['paid_amount'] > 0
                 ? "<tr><td style='padding:6px 0;'>Already paid</td><td style='padding:6px 0; text-align:right; font-weight:600;'>− " . self::ttd( $extras['paid_amount'] ) . "</td></tr>"
                 : '';

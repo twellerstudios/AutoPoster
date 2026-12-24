@@ -75,6 +75,7 @@
                                 <?php else : ?>
                                     <?php echo esc_html( $pkg_name ); ?>
                                 <?php endif; ?>
+                                <?php if ( $pkg ) : ?><div class="tf2-muted tf2-text-sm"><?php echo esc_html( TwellerFlow2_Studio::choice_line( $s ) ); ?></div><?php endif; ?>
                             </td>
                             <td>
                                 <?php if ( $s->session_date ) : ?>

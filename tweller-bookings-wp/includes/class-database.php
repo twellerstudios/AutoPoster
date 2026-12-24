@@ -110,11 +110,11 @@ class TwellerFlow2_Database {
                 'mini' => array(
                     'name'     => 'Mini Session',
                     'duration' => 30, // in minutes
-                    'images'   => 10,
+                    'images'   => 20,
                     'members'  => 4,
                     'price'    => 500,
                     'old_price'=> 550,
-                    'features' => array('Up to 30 minutes', '10 fully edited images', 'All digital copies included', 'Studio or on-location')
+                    'features' => array('Up to 30 minutes', '20 fully edited images', 'All digital copies included', 'Studio or on-location')
                 ),
                 'full' => array(
                     'name'     => 'Full Session',
@@ -257,6 +257,71 @@ class TwellerFlow2_Database {
         update_option( 'tweller_flow_2_session_types', $types );
         update_option( 'tweller_flow_2_event_pricing_rev', self::EVENT_PRICING_REV );
         update_option( 'tweller_flow_2_event_pricing_log', array( 'at' => current_time( 'mysql' ), 'changes' => $log ), false );
+    }
+
+    /** Bump to raise the stored packages once more on the next load. */
+    const PHOTO_LIMITS_REV = 1;
+
+    /**
+     * One-time update (Dec 2026): 20 photos with every mini session, 30 with
+     * every full one, the Christmas ones too. Only ever up. Clients who sent
+     * their choices already are priced again, so they can add up to the new
+     * number for free. Shoots whose gallery is already out keep the number
+     * they had. After this, Offerings decides again.
+     */
+    public static function apply_photo_limits() {
+        if ( (int) get_option( 'tweller_flow_2_photo_limits_rev', 0 ) >= self::PHOTO_LIMITS_REV ) return;
+        $packages = get_option( 'tweller_flow_2_packages', array() );
+        if ( ! is_array( $packages ) || ! $packages ) return; // not seeded yet
+
+        // Two visitors at the same moment: only one of them does it
+        if ( ! add_option( 'tweller_flow_2_photo_limits_lock', time(), '', false ) ) {
+            if ( time() - (int) get_option( 'tweller_flow_2_photo_limits_lock' ) < 300 ) return;
+            update_option( 'tweller_flow_2_photo_limits_lock', time(), false );
+        }
+
+        $was = array();
+        foreach ( $packages as $key => $p ) {
+            $name = str_replace( '_', ' ', $key ) . ' ' . ( $p['name'] ?? '' );
+            $to   = preg_match( '/\bmini\b/i', $name ) ? 20 : ( preg_match( '/\bfull\b/i', $name ) ? 30 : 0 );
+            $old  = (int) ( $p['images'] ?? 0 );
+            if ( ! $to || $old >= $to ) continue;
+            $was[ $key ] = $old;
+            $packages[ $key ]['images'] = $to;
+            // "10 fully edited images" in the list of what is included
+            $say = function ( $t ) use ( $old, $to ) { return preg_replace( '/^' . $old . '\+?(?=\s.*\b(images|photos|pictures)\b)/i', (string) $to, (string) $t ); };
+            $packages[ $key ]['features'] = array_map( $say, (array) ( $p['features'] ?? array() ) );
+            if ( isset( $p['badge'] ) ) $packages[ $key ]['badge'] = $say( $p['badge'] );
+        }
+
+        global $wpdb;
+        $again = array();
+        $log   = array( 'at' => current_time( 'mysql' ), 'packages' => $was, 'kept' => array(), 'again' => array() );
+        if ( $was ) {
+            $in   = implode( ',', array_fill( 0, count( $was ), '%s' ) );
+            $rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$wpdb->prefix}tweller_sessions WHERE package_type IN ($in)", array_keys( $was ) ) );
+            foreach ( $rows as $s ) {
+                $own  = (int) get_option( 'tweller_culling_included_' . $s->id, 0 );
+                $old  = $was[ $s->package_type ];
+                $sent = get_option( 'tweller_culling_submitted_' . $s->id, false );
+                if ( $sent && in_array( $s->current_stage, array( 'uploaded', 'delivered' ), true ) ) {
+                    if ( ! $own ) update_option( 'tweller_culling_included_' . $s->id, $old, false );
+                    $log['kept'][] = $s->tracking_code;
+                    continue;
+                }
+                // More than the old package, but less than the new one
+                if ( $own >= $old && $own && $own < (int) $packages[ $s->package_type ]['images'] ) delete_option( 'tweller_culling_included_' . $s->id );
+                if ( $sent ) $again[] = $s;
+            }
+            update_option( 'tweller_flow_2_packages', $packages );
+        }
+        update_option( 'tweller_flow_2_photo_limits_rev', self::PHOTO_LIMITS_REV );
+        foreach ( $again as $s ) {
+            TwellerFlow2_Studio::price_again( $s );
+            $log['again'][] = $s->tracking_code;
+        }
+        update_option( 'tweller_flow_2_photo_limits_log', $log, false );
+        delete_option( 'tweller_flow_2_photo_limits_lock' );
     }
 
     public static function get_stages() {

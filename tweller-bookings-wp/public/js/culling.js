@@ -111,6 +111,7 @@
             state.extras = data.extras || null;
             state.selected = (data.selected_ids || []).slice();
             state.submitted = !!data.submitted;
+            state.galleryOut = !!data.gallery_out;
             state.payUrl = data.pay_url || '';
             state.bank = data.bank_details || '';
             bd = data.backdrops || null;
@@ -471,9 +472,28 @@
             return '<img src="' + esc(p.thumb_url) + '" alt="" loading="lazy">';
         }).join('');
 
+        renderRoom(ex);
         renderPay(ex);
         renderMore(ex);
         if (scroll) el.done.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    /** How many more they can add without paying: what the package has left, or all there are. */
+    function freeRoom(ex) {
+        var p = state.pricing;
+        if (p.unlimited || (ex && ex.tier === 'bundle')) return 0;
+        return Math.min(Math.max(0, p.included - state.selected.length), remaining().length);
+    }
+
+    function renderRoom(ex) {
+        var box = $('tc-room'), free = freeRoom(ex);
+        if (state.galleryOut) free = 0;
+        show(box, free > 0);
+        if (!free) return;
+        $('tc-room-n').textContent = 'You can choose ' + plural(free, 'more photo');
+        $('tc-room-t').textContent = 'You have chosen ' + state.selected.length + ' of the ' + state.pricing.included + ' photos in your package. ' + (free === 1 ? 'This one is' : 'These are') + ' included, at no extra cost.';
+        $('tc-room-go').textContent = 'Choose ' + plural(free, 'more photo');
+        $('tc-room-go').onclick = function () { el.more.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
     }
 
     function renderPay(ex) {
@@ -503,11 +523,12 @@
     function renderMore(ex) {
         var rest = remaining();
         var p = state.pricing;
-        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || !sold()) { show(el.more, false); return; }
-        var free = Math.max(0, p.included - state.selected.length);
+        if (!rest.length || p.unlimited || (ex && ex.tier === 'bundle') || (!sold() && !freeRoom(ex))) { show(el.more, false); return; }
+        var free = freeRoom(ex);
+        $('tc-more-title').textContent = free ? 'Choose ' + plural(free, 'more photo') : 'Want more of your photos?';
         var bundleAdd = addonQuote(0, true);
         var lede = rest.length === 1 ? 'Tap your other photo to add it' : 'Tap any of your other ' + rest.length + ' photos to add them';
-        if (free) lede += '. Your package still has room for ' + plural(free, 'more photo') + ' at no cost, then extras are ' + packText();
+        if (free) lede += '. ' + (free === 1 ? 'One more is' : free + ' more are') + ' included in your package' + (free < rest.length && sold() ? ', then extras are ' + packText() : '');
         else lede += ': ' + packText();
         lede += '.';
         if (bundleAdd > 0) lede += ' Or keep every photo for ' + ttd(bundleAdd) + ' more.';
@@ -542,10 +563,11 @@
             item.querySelector('.tc-tile__num').textContent = idx >= 0 ? idx + 1 : '';
         });
         var n = state.more.length;
-        var html = '';
+        var free = freeRoom(state.extras);
+        var html = free ? '<span class="tc-more__count"><b>' + Math.min(state.selected.length + n, state.pricing.included) + ' of ' + state.pricing.included + '</b> chosen' + (n > free ? ' + ' + plural(n - free, 'extra') : '') + '</span>' : '';
         var cost = addonQuote(n, false);
         if (n) html += '<button type="button" class="tc-btn tc-btn--primary" data-add="some">Add ' + plural(n, 'photo') + ' · ' + (cost ? ttd(cost) : 'included') + '</button>';
-        if (addonQuote(0, true) > 0) html += '<button type="button" class="tc-btn ' + (n ? 'tc-btn--quiet' : 'tc-btn--primary') + '" data-add="all">Keep every photo · ' + ttd(addonQuote(0, true)) + '</button>';
+        if (addonQuote(0, true) > 0 && !(n && n <= free)) html += '<button type="button" class="tc-btn ' + (n ? 'tc-btn--quiet' : 'tc-btn--primary') + '" data-add="all">Keep every photo · ' + ttd(addonQuote(0, true)) + '</button>';
         el.moreActions.innerHTML = html;
     }
 

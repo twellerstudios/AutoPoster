@@ -1046,7 +1046,7 @@
                         '<span class="avatar">' + esc(initials(s.client_name)) + '</span>' +
                         '<span class="row__body"><div class="row__name">' + esc(s.client_name) + '</div>' +
                         '<div class="row__meta">' + esc(fmtDateShort(s.session_date) + (s.session_time ? ' · ' + fmtClock(s.session_time) : '')) + '</div>' +
-                        '<div class="row__shoot">' + esc(shootName(s)) + '</div>' + backdropLine(s) + '</span>' +
+                        '<div class="row__shoot">' + esc(shootName(s)) + '</div>' + (s.shoot && s.shoot.choice ? '<div class="row__meta">' + esc(s.shoot.choice) + '</div>' : '') + backdropLine(s) + '</span>' +
                         '<span class="row__end">' + (s.needs_date && s.current_stage !== 'cancelled' ? '<span class="pill pill--red">Needs new date</span>' : stagePill(s.current_stage)) + '</span>' +
                         '<span class="row__chev">' + ICONS.chev + '</span>' +
                     '</div>'
@@ -1600,9 +1600,9 @@
         };
         box._live();
     }
-    function cullingLine(c) {
+    function cullingLine(c, can) {
         if (!c || !c.proof_count) return 'Watermarked proofs for selection';
-        return c.submitted ? c.selection_count + ' picked of ' + c.proof_count : c.proof_count + ' uploaded · ' + (c.ready ? 'client choosing' : 'client not told yet');
+        return c.submitted ? c.selection_count + (can && !can.unlimited ? ' of ' + can.included : '') + ' chosen · ' + c.proof_count + ' uploaded' : c.proof_count + ' uploaded · ' + (c.ready ? 'client choosing' : 'client not told yet');
     }
 
     /** How many photos they can choose: more when they paid for more on the day. */
@@ -1647,7 +1647,7 @@
         }
         function at(v) { return /^\d{4}-/.test(String(v || '')) ? fmtStamp(String(v)) : ''; }
         var far = c.submitted ? 4 : c.ready ? 2 : 1;
-        var steps = [['Uploaded', c.proof_count + ' photos'], ['Client told', c.ready ? at(c.ready) : ''], ['Choosing', far === 2 ? 'Now' : ''], ['Picks in', c.submitted ? picks.length + ' photos' : '']];
+        var steps = [['Uploaded', c.proof_count + ' photos'], ['Client told', c.ready ? at(c.ready) : ''], ['Choosing', far === 2 ? 'Now' : ''], ['Picks in', c.submitted ? picks.length + (d.choose && !d.choose.unlimited ? ' of ' + d.choose.included : ' photos') : '']];
         card.appendChild(el('<ol class="steps">' + steps.map(function (x, i) { return '<li class="' + (i < far ? 'is-done' : i === far ? 'is-now' : '') + '"><strong>' + x[0] + '</strong><span>' + esc(x[1]) + '</span></li>'; }).join('') + '</ol>'));
         if ((c.preview || []).length) {
             var rest = c.proof_count - c.preview.length;
@@ -1802,7 +1802,7 @@
         else actions.querySelector('#act-originals').addEventListener('click', function () {
             push(function () { renderOriginals(d); });
         });
-        live(actions.querySelector('#act-cull'), code, 'proof', cullingLine(d.culling));
+        live(actions.querySelector('#act-cull'), code, 'proof', cullingLine(d.culling, d.choose));
         live(actions.querySelector('#act-deliver'), code, 'gallery', d.gallery && d.gallery.photo_count ? nPhotos(d.gallery.photo_count) + ' · ' + (s.current_stage === 'delivered' ? 'delivered' : 'not sent yet') : 'Finished photos · full quality');
         wrap.appendChild(actions);
         var uploads = actions;

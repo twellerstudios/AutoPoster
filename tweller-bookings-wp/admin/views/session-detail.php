@@ -689,7 +689,7 @@
                     <?php if ( $culling['submitted'] ) : ?>
                         <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Selected</span>
-                            <span class="tf2-client-info__value" style="color:#16A34A; font-weight:600;"><?php echo $culling['selection_count']; ?> photos</span>
+                            <span class="tf2-client-info__value" style="color:#16A34A; font-weight:600;"><?php echo esc_html( TwellerFlow2_Studio::choice_line( $session ) ); ?></span>
                         </div>
                         <div class="tf2-client-info__item">
                             <span class="tf2-client-info__label">Submitted At</span>
@@ -774,7 +774,7 @@
                         <h2 style="margin:0 0 2px;">Proof Upload</h2>
                         <p style="margin:0; font-size:12px; color:#9CA3AF;">
                             <?php if ( $culling_submitted ) : ?>
-                                <span style="color:#16A34A; font-weight:600;">&#10003; Client submitted <?php echo $culling_summary['selection_count']; ?> selections</span>
+                                <span style="color:#16A34A; font-weight:600;">&#10003; <?php echo esc_html( TwellerFlow2_Studio::choice_line( $session ) ); ?></span>
                             <?php elseif ( $culling_ready ) : ?>
                                 <span style="color:#2563EB; font-weight:600;">&#9679; Awaiting client selection &mdash; <?php echo $proof_count; ?> proofs live</span>
                             <?php elseif ( $culling_enabled ) : ?>

@@ -392,6 +392,7 @@ class TwellerFlow2_Culling {
             'package_name'          => $pricing['package_name'],
             'included_images'       => $pricing['included'],
             'freebies'              => self::FREEBIES,
+            'gallery_out'           => in_array( $session->current_stage, array( 'uploaded', 'delivered' ), true ),
             'max_free'              => $pricing['included'],
             'upsell_price_per_photo'=> $pricing['extra_each'],
             'pricing'               => $pricing,
@@ -822,7 +823,7 @@ class TwellerFlow2_Culling {
                     <?php if ( $pricing['unlimited'] ) : ?>
                         Every photo you choose is retouched and delivered to your gallery.
                     <?php else : ?>
-                        <?php echo (int) $pricing['included']; ?> retouched photos are included. Tap a photo to choose it, then review your choices.
+                        You can choose <?php echo (int) $pricing['included']; ?> photos, retouched and included in your package. Tap a photo to choose it, then review your choices.
                     <?php endif; ?>
                 </p>
                 <?php if ( ! $pricing['unlimited'] ) : ?>
@@ -869,16 +870,21 @@ class TwellerFlow2_Culling {
             <section class="tc-done" id="tc-submitted" hidden>
                 <h2 class="tc-done__title" id="tc-done-title">Thank you, <?php echo esc_html( $first ); ?>. We have your choices.</h2>
                 <p class="tc-done__lede" id="tc-done-lede"></p>
+                <div class="tc-room" id="tc-room" hidden>
+                    <p class="tc-room__n" id="tc-room-n"></p>
+                    <p class="tc-room__t" id="tc-room-t"></p>
+                    <button type="button" class="tc-btn tc-btn--primary" id="tc-room-go"></button>
+                </div>
                 <div class="tc-pay" id="tc-pay" hidden></div>
                 <div class="tc-done__strip" id="tc-done-strip"></div>
                 <p class="tc-done__links">
                     <a href="<?php echo esc_url( TwellerFlow2_Notifications::get_tracker_url( $session->tracking_code ) ); ?>">Follow your edit on the session tracker</a>
                 </p>
                 <div class="tc-more" id="tc-more" hidden>
-                    <h3 class="tc-more__title">Want more of your photos?</h3>
+                    <h3 class="tc-more__title" id="tc-more-title">Want more of your photos?</h3>
                     <p class="tc-more__lede" id="tc-more-lede"></p>
-                    <div class="tc-more__actions" id="tc-more-actions"></div>
                     <div class="tc-grid tc-grid--more" id="tc-more-grid"></div>
+                    <div class="tc-more__actions" id="tc-more-actions"></div>
                 </div>
                 <?php if ( $studio ) : ?>
                     <p class="tc-done__handback">All done. Please hand the screen back to your photographer.</p>

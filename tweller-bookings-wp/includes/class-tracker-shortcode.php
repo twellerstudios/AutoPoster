@@ -234,6 +234,15 @@ class TwellerFlow2_Tracker_Shortcode {
                 </div>
             </div>
 
+            <?php $tf2_room = TwellerFlow2_Studio::free_room( $session ); ?>
+            <?php if ( $tf2_room ) : ?>
+                <div style="margin:0 0 22px; padding:18px 20px; border-radius:14px; background:#FBF5E3; color:#101010;">
+                    <strong style="display:block; font-size:18px;">You can choose <?php echo (int) $tf2_room; ?> more photo<?php echo $tf2_room === 1 ? '' : 's'; ?></strong>
+                    <span style="display:block; margin:4px 0 14px;"><?php echo esc_html( TwellerFlow2_Studio::choice_line( $session ) ); ?>. The rest are included in your package.</span>
+                    <a href="<?php echo esc_url( TwellerFlow2_Culling::get_culling_page_url( $session->tracking_code ) ); ?>" style="display:inline-block; padding:12px 20px; border-radius:10px; background:#101010; color:#fff; font-weight:600; text-decoration:none;">Choose more photos</a>
+                </div>
+            <?php endif; ?>
+
             <div class="tf2-tracker__stages">
                 <?php foreach ( $client_stages as $idx => $stage_name ) :
                     $is_completed = $idx < $client_stage_idx;

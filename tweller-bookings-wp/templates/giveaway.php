@@ -101,8 +101,8 @@ $font = TWELLER_FLOW_2_PLUGIN_URL . 'public/landing/fonts/';
     </section>
 
     <div class="tw-gw__prizes">
-        <div class="tw-gw__prize"><span class="tw-gw__tag tw-gw__tag--g">Every week</span><h3>Mini Session</h3><p>One lucky memory is drawn at random each week. Up to 30 minutes, 5 edited images. A new chance every week, so keep entering.</p></div>
-        <div class="tw-gw__prize"><span class="tw-gw__tag">Final draw</span><h3>2 Full Christmas Sessions</h3><p>Drawn from the entries of the last two weeks. Up to 1 hour, 10 edited images.</p></div>
+        <div class="tw-gw__prize"><span class="tw-gw__tag tw-gw__tag--g">Every week</span><h3>Mini Session</h3><p>One lucky memory is drawn at random each week. Up to 30 minutes, 20 edited images. A new chance every week, so keep entering.</p></div>
+        <div class="tw-gw__prize"><span class="tw-gw__tag">Final draw</span><h3>2 Full Christmas Sessions</h3><p>Drawn from the entries of the last two weeks. Up to 1 hour, 30 edited images.</p></div>
     </div>
     <p class="tw-gw__small">Prizes can be used for any type of session within 6 months. <?php echo $final ? 'The final draw covers <strong>' . esc_html( implode( ' + ', wp_list_pluck( $final, 'label' ) ) ) . '</strong>.' : ''; ?></p>
     <?php if ( $rounds ) : ?>

@@ -120,14 +120,14 @@ class TwellerFlow2_Landing {
         $last   = 'Digital images, no prints';
         return array(
             'xmas_mini' => array(
-                'name' => 'Christmas Mini', 'duration' => 30, 'images' => 5, 'members' => 4,
+                'name' => 'Christmas Mini', 'duration' => 30, 'images' => 20, 'members' => 4,
                 'price' => 550, 'old_price' => 650, 'badge' => 'Top Booked',
-                'features' => array_merge( array( 'Up to 30 minutes', '5 edited images' ), $common, array( $last ) ),
+                'features' => array_merge( array( 'Up to 30 minutes', '20 edited images' ), $common, array( $last ) ),
             ),
             'xmas_full' => array(
-                'name' => 'Christmas Full', 'duration' => 60, 'images' => 10, 'members' => 8,
+                'name' => 'Christmas Full', 'duration' => 60, 'images' => 30, 'members' => 8,
                 'price' => 750, 'old_price' => 850, 'badge' => 'Best Value',
-                'features' => array_merge( array( 'Up to 1 hour', '10 edited images', 'Outfit change' ), $common, array( $last ) ),
+                'features' => array_merge( array( 'Up to 1 hour', '30 edited images', 'Outfit change' ), $common, array( $last ) ),
             ),
             'xmas_extended' => array(
                 'name' => 'Christmas Extended', 'duration' => 120, 'images' => 30, 'members' => 10,

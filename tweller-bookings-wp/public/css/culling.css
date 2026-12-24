@@ -258,7 +258,12 @@ body:has(.tc-portal) .wp-block-post-title, body:has(.tc-portal) .entry-title, bo
 .tc-more { margin-top: 34px; padding-top: 26px; border-top: 1px solid var(--tc-line); }
 .tc-more__title { margin: 0 0 6px; font-size: 21px; color: var(--tc-ink); }
 .tc-more__lede { margin: 0 0 14px; color: var(--tc-muted); max-width: 62ch; }
-.tc-more__actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; position: sticky; top: 0; z-index: 4; padding: 10px 0; background: rgba(255, 255, 255, .96); }
+.tc-more__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; position: sticky; bottom: 0; z-index: 4; padding: 12px 0 calc(12px + env(safe-area-inset-bottom)); background: rgba(255, 255, 255, .97); border-top: 1px solid var(--tc-line); }
+.tc-more__count { font-size: 15px; color: var(--tc-ink-2); margin-right: auto; }
+.tc-more__count b { color: var(--tc-ink); font-variant-numeric: tabular-nums; }
+.tc-room { margin: 20px 0; padding: 20px; border-radius: 14px; background: var(--tc-gold-wash); }
+.tc-room__n { margin: 0 0 4px; font-size: 21px; font-weight: 700; color: var(--tc-ink); }
+.tc-room__t { margin: 0 0 14px; color: var(--tc-ink-2); }
 .tc-more__actions:empty { display: none; }
 
 .tc-toast { position: fixed; left: 50%; bottom: 96px; z-index: 100000; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 12px 18px; border-radius: 10px; background: var(--tc-ink); color: #fff; font-size: 14.5px; font-weight: 500; box-shadow: 0 12px 30px -10px rgba(0, 0, 0, .45); animation: tc-rise .3s var(--tc-ease); }

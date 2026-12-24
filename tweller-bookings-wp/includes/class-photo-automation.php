@@ -386,7 +386,8 @@ class TwellerFlow2_Photo_Automation {
             'type'     => self::type_name( $session ),
             'package'  => $pkg['name'] ?? ucwords( str_replace( '_', ' ', $key ) ),
             'minutes'  => (int) ( $pkg['duration'] ?? 0 ),
-            'images'   => (int) ( $pkg['images'] ?? 0 ),
+            'images'   => $pkg ? TwellerFlow2_Studio::included_info( $session )['included'] : 0,
+            'choice'   => $pkg ? TwellerFlow2_Studio::choice_line( $session ) : '',
             'backdrop' => class_exists( 'TwellerFlow2_Backdrop_Edits' ) ? TwellerFlow2_Backdrop_Edits::summary( $session ) : null,
         );
     }

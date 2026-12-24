@@ -1055,7 +1055,10 @@ a { color: var(--gold-deep); text-decoration: none; }
 .dfolder__name { display: block; margin-top: 7px; font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dfolder__meta { display: block; color: var(--ink-3); font-size: 12.5px; }
 .sdcard { margin: 12px 0; border-radius: var(--radius); overflow: hidden; background: var(--black); color: #fff; }
-.sdcard__pics { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 3px; width: 100%; height: 56vw; max-height: 300px; padding: 0; }
+.sdcard__pics { display: block; width: 100%; padding: 0; }
+.sdcard__pics div { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 3px; height: 56vw; max-height: 300px; }
+/* Grid, because older phones leave no space between flex items */
+.sdcard .btn-row, .dtop ~ .btn-row, .sp-bar .btn-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
 .sdcard__pics span { position: relative; overflow: hidden; background: rgba(255,255,255,0.08); }
 .sdcard__pics span:first-child { grid-row: span 2; }
 .sdcard__pics img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }

@@ -252,7 +252,16 @@
         window.scrollTo(0, 0);
     }
 
+    // While a tab switch is still taking the old screens off, what was tapped next waits for it.
+    var leaving = null;
+    function left() {
+        var next = leaving || [];
+        leaving = null;
+        next.forEach(push);
+    }
+
     function push(renderFn) {
+        if (leaving) { leaving.push(renderFn); return; }
         navStack.push(renderFn);
         history.pushState({ depth: navStack.length }, '');
         renderFn();
@@ -264,6 +273,7 @@
     }
 
     window.addEventListener('popstate', function () {
+        if (leaving) { left(); return; }
         if (openOverlay) { openOverlay(); return; }
         if (navStack.length) {
             navStack.pop();
@@ -284,7 +294,11 @@
         // Collapse any pushed sub-screens without replaying them
         var depth = navStack.length;
         navStack = [];
-        if (depth) history.go(-depth);
+        if (depth) {
+            leaving = [];
+            history.go(-depth);
+            setTimeout(left, 1500);   // in case the phone never says so
+        }
         renderRoot(name);
     }
 
@@ -2218,7 +2232,7 @@
 
     function cardHero(card, session) {
         var box = el(
-            '<div class="sdcard"><button class="sdcard__pics" aria-label="View the SD card"><span></span><span></span><span></span></button>' +
+            '<div class="sdcard"><button class="sdcard__pics" aria-label="View the SD card"><div><span></span><span></span><span></span></div></button>' +
             '<div class="sdcard__body"><div class="sdcard__title">SD card</div><div class="sdcard__meta">Looking at what is on it...</div>' +
             '<div class="btn-row"><button class="btn btn--sm sdcard__open">View photos</button><button class="btn btn--sm btn--line sdcard__save" disabled>Back up</button></div></div></div>'
         );
@@ -2528,7 +2542,11 @@
             w.disconnect();
             fn().catch(function () {});
         }, { rootMargin: '200px 0px' });
-        w.observe(node);
+        // Older phones never report a node that was not on the page yet when this began
+        (function begin(n) {
+            if (node.isConnected) w.observe(node);
+            else if (n < 600) requestAnimationFrame(function () { begin(n + 1); });
+        })(0);
     }
 
     /** The months with photos, each such day showing one, as the camera's calendar does. */

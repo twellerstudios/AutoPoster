@@ -66,3 +66,8 @@
 @media (max-width: 600px) { .tw-who { width: 100%; } .tw-tile__split { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .tw-bar i { transition: none; } }
 #tw-sending, #tw-shoots { scroll-margin-top: 120px; }
+.tw-done { display: flex; gap: 14px; align-items: center; margin: 14px 0 0; padding: 14px 18px; border-radius: 12px; background: #D1FAE5; color: #065F46; font-size: 15px; }
+.tw-done > span { flex: 0 0 40px; height: 40px; border-radius: 50%; background: #059669; color: #fff; font-size: 22px; font-weight: 700; line-height: 40px; text-align: center; }
+.tw-done strong { display: block; margin: 0 0 4px; font-size: 20px; line-height: 1.2; }
+.tw-done.is-part { background: #FEF3C7; color: #78350F; }
+.tw-done.is-part > span { background: #B45309; }

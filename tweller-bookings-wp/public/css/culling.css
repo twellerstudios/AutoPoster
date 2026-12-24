@@ -314,3 +314,7 @@ body:has(.tc-portal) .wp-block-post-title, body:has(.tc-portal) .entry-title, bo
 
 /* The site is designed light: stop browsers' auto dark themes recolouring text. */
 :root { color-scheme: only light; }
+
+/* The studio's look at the page before the client is emailed */
+.tc-preview { margin: 0 0 18px; padding: 12px 16px; border-radius: 10px; background: #FEF3C7; color: #78350F; font-size: 15px; font-weight: 600; }
+.tc-preview[hidden] { display: none; }

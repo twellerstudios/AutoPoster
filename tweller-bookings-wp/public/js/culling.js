@@ -103,7 +103,8 @@
             show(el.loading, false);
             if (!data.culling_enabled) return fail('Photo selection is not open for this session yet.', false);
             if (data.has_password && !data.unlocked) { show(el.pw, true); el.pwInput.focus(); return; }
-            if (!data.ready) { show(el.notReady, true); return; }
+            if (!data.ready && !data.submitted && !(data.preview && (data.proofs || []).length)) { show(el.notReady, true); return; }
+            show($('tc-preview'), !!data.preview);
 
             state.proofs = data.proofs || [];
             state.pricing = data.pricing || state.pricing;

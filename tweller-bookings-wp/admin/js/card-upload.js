@@ -675,7 +675,7 @@
         awake();
     }
 
-    var frame = 0;
+    var frame = 0, TITLE = document.title;
     function drawSends() {
         if (frame) return;
         frame = setTimeout(function () { frame = 0; paint(); }, 120);   // not requestAnimationFrame: that stops when the window is hidden
@@ -686,15 +686,19 @@
             var out = '<section class="tw-send' + (done && !bad.length ? ' is-done' : '') + '" data-s="' + n + '"><div class="tw-send__top"><strong>' + esc(s.name) + '</strong><b>' + s.done + ' of ' + all + '</b></div>' +
                 '<div class="tw-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + all + '" aria-valuenow="' + s.done + '" aria-label="Photos uploaded for ' + esc(s.name) + '"><i style="width:' + (all ? Math.floor(100 * s.done / all) : 0) + '%"></i></div>';
             if (left) out += '<div class="tw-go"><span class="tw-muted">' + (trouble ? 'Waiting' : 'Uploading') + '. ' + f + ' has not been emailed.</span><button type="button" class="tw-link" data-do="stop">Stop</button></div>';
+            if (done && s.done) out += '<div class="tw-done' + (bad.length ? ' is-part' : '') + '"><span aria-hidden="true">' + (bad.length ? '!' : '✓') + '</span><div><strong>' + (bad.length ? 'Upload finished, ' + many(bad.length, 'photo') + ' missing' : 'Upload complete') + '</strong>' +
+                (bad.length ? s.done + ' of ' + all + ' photos are' : all === 1 ? 'The photo is' : 'All ' + all + ' photos are') + ' on the website for ' + esc(s.name) + '.' +
+                (s.emailed ? ' ' + f + ' has been emailed.' : i.submitted || i.has_email === false ? '' : ' Next: check their page, then email ' + f + '.') + '</div></div>';
             if (bad.length) out += '<p class="tw-bad">' + many(bad.length, 'photo') + ' not sent: ' + esc(bad[0].why) + '. ' + esc(bad.slice(0, 6).map(function (p) { return p.name; }).join(', ')) + (bad.length > 6 ? ' and ' + (bad.length - 6) + ' more' : '') + '. ' +
                 (bad.some(function (p) { return !p.unread; }) ? '<button type="button" class="tw-link" data-do="retry">Try again</button>' : 'Choose the card again to send ' + (bad.length === 1 ? 'it.' : 'them.')) + '</p>';
             if (done && s.done) {
                 out += '<div class="tw-go">';
-                if (s.emailed) out += '<strong>Emailed to ' + f + '.</strong>';
+                if (s.emailed) out += '';
                 else if (i.submitted) out += '<span class="tw-muted">' + f + ' has already sent their choices, so there is no email to send. They can still add these photos on their page.</span>';
                 else if (i.has_email === false) out += '<span class="tw-muted">There is no email address for ' + f + '. Open their page and send them the link.</span>';
                 else out += '<button type="button" class="tf2-btn tf2-btn--success tf2-btn--lg" data-do="email"' + (s.mailing ? ' disabled' : '') + '>' + (s.mailing ? 'Sending the email' : (i.emailed ? 'Email ' + f + ' again: photos ready to choose' : 'Email ' + f + ': photos ready to choose')) + '</button>';
                 if (i.page) out += '<a class="tf2-btn tf2-btn--secondary tf2-btn--lg" href="' + esc(i.page) + '" target="_blank" rel="noopener">See their page</a>';
+                if (!s.emailed && !i.emailed && !i.submitted) out += '<span class="tw-muted">Only you can open it until you email them.</span>';
                 out += '<button type="button" class="tw-link" data-do="close">' + (s.emailed || i.submitted ? 'Done' : 'Close, no email') + '</button></div>';
             } else if (done && !left) out += '<div class="tw-go"><button type="button" class="tw-link" data-do="close">Close</button></div>';
             if (s.mailError) out += '<p class="tw-bad">' + esc(s.mailError) + '</p>';
@@ -707,6 +711,9 @@
             if (back && document.querySelector(back)) document.querySelector(back).focus();
         }
         notice();
+        // Seen from another tab, or across the room
+        var busy = photos.filter(function (p) { return p.state !== 'bad'; }).length, up = sends.reduce(function (n, s) { return n + s.done; }, 0), sum = sends.reduce(function (n, s) { return n + s.total; }, 0);
+        document.title = busy ? up + ' of ' + sum + ' uploaded' : sends.some(function (s) { return s.done && !s.emailed; }) ? '✓ Upload complete' : TITLE;
     }
 
     function notice() {

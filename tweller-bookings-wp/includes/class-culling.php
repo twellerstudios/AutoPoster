@@ -364,7 +364,9 @@ class TwellerFlow2_Culling {
         $submitted = get_option( 'tweller_culling_submitted_' . $session->id, false );
         $pricing   = TwellerFlow2_Studio::pricing( $session );
 
-        $proofs    = self::get_proofs( $session->id );
+        // Closed until the client is emailed. The studio, logged in, can look at it before that.
+        $preview   = ! $is_ready && ! $submitted && current_user_can( 'manage_options' );
+        $proofs    = $is_ready || $submitted || $preview ? self::get_proofs( $session->id ) : array();
         $proof_list = array();
         foreach ( $proofs as $proof ) {
             $proof_list[] = self::proof_payload( $proof, $code );
@@ -382,6 +384,7 @@ class TwellerFlow2_Culling {
             'ready'                 => (bool) $is_ready,
             'has_password'          => $has_password,
             'unlocked'              => true,
+            'preview'               => $preview,
             'submitted'             => (bool) $submitted,
             'client_name'           => $session->client_name,
             'first_name'            => trim( explode( ' ', trim( (string) $session->client_name ) )[0] ),
@@ -421,6 +424,9 @@ class TwellerFlow2_Culling {
         }
         if ( get_option( 'tweller_culling_submitted_' . $session->id, false ) ) {
             return new WP_Error( 'already_submitted', 'Your choices are already in. You can still add more photos below.', array( 'status' => 409 ) );
+        }
+        if ( ! get_option( 'tweller_culling_ready_' . $session->id, false ) ) {
+            return new WP_Error( 'not_open', 'This page is not open to the client yet. Email them first.', array( 'status' => 400 ) );
         }
 
         if ( $bundle ) {
@@ -843,6 +849,8 @@ class TwellerFlow2_Culling {
             <div class="tc-state" id="tc-loading" role="status"><span class="tc-spinner" aria-hidden="true"></span><p>Loading your photos…</p></div>
             <div class="tc-state" id="tc-not-ready" hidden><p>Your photos are still being prepared. We'll email you the moment they're ready.</p></div>
             <div class="tc-state tc-state--error" id="tc-error" role="alert" hidden><p id="tc-error-text"></p><button type="button" class="tc-btn tc-btn--quiet" id="tc-retry">Try again</button></div>
+
+            <p class="tc-preview" id="tc-preview" role="status" hidden>Only you can see these photos. The page opens for the client when you email them.</p>
 
             <div id="tc-app" hidden>
                 <nav class="tc-filter" id="tc-filter" aria-label="Show photos">

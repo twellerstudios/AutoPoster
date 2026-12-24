@@ -8,6 +8,10 @@
       - Creating a session on the fly for last-minute / walk-in shoots
       - Optional local export copy
       - Auto-advancing the session to "delivered" (sends the delivery email)
+      - 3.0: website + API key default to the plug-in settings, the shoot
+        defaults to the one open in Tweller Studio, auth travels in an
+        X-Tweller-Key header, and a gallery export reports any client pick
+        that still isn't delivered.
 ]]
 
 local LrView          = import 'LrView'
@@ -23,6 +27,8 @@ local LrPrefs         = import 'LrPrefs'
 local LrApplication   = import 'LrApplication'
 local LrDate          = import 'LrDate'
 local Json            = require 'Json'
+
+local Common          = require 'Common'
 
 local logger = LrLogger( 'TwellerBookings' )
 logger:enable( 'logfile' )
@@ -172,6 +178,7 @@ local function fetchShoots( siteUrl, apiKey, search )
         .. "&api_key=" .. urlencode( apiKey )
     local body, hdrs = LrHttp.get( url, {
         { field = "Authorization", value = "Bearer " .. apiKey },
+        { field = "X-Tweller-Key", value = apiKey },
         { field = "Accept",        value = "application/json" },
     }, 30 )
     local status = hdrs and hdrs.status or 0
@@ -393,8 +400,16 @@ exportServiceProvider.exportPresetFields = {
 function exportServiceProvider.startDialog( propertyTable )
     shoots, shootByCode, photoDay, loaded = {}, {}, nil, false
     propertyTable.searchText, propertyTable.pickedShoot = '', {}
-    if trim( propertyTable.apiKey ) == '' then
-        propertyTable.apiKey = LrPrefs.prefsForPlugin().apiKey or ''
+    -- Empty connection fields come from the plug-in settings (File > Plug-in Manager),
+    -- and the shoot open in Tweller Studio is chosen already.
+    local p = Common.prefs()
+    if trim( propertyTable.siteUrl ) == '' or propertyTable.siteUrl == 'https://twellerstudios.com' then
+        propertyTable.siteUrl = p.siteUrl
+    end
+    if trim( propertyTable.apiKey ) == '' then propertyTable.apiKey = p.apiKey end
+    local open = Common.activeSession()
+    if open and trim( open.code ) ~= '' and not open.code:match( '^LOCAL%-' ) and trim( propertyTable.sessionCode ) == '' then
+        propertyTable.sessionCode = open.code
     end
 
     propertyTable:addObserver( 'searchText', function( props )
@@ -589,6 +604,7 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                                 .. "&api_key=" .. urlencode( apiKey )
                             local body, hdrs = LrHttp.get( url, {
                                 { field = "Authorization", value = "Bearer " .. apiKey },
+                                { field = "X-Tweller-Key", value = apiKey },
                             }, 30 )
                             if body and jsonBool( body, 'ok' ) then
                                 local code = jsonValue( body, 'tracking_code' )
@@ -832,6 +848,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     }
 
     local uploadedCount = 0
+    local uploadedStems = {}
     local failedCount   = 0
     local onServerCount = 0   -- reached the website but not its photo storage yet
     local photoIndex    = 0
@@ -946,6 +963,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                     local headers = {
                         { field = "Content-Type",  value = "multipart/form-data; boundary=" .. boundary },
                         { field = "Authorization", value = "Bearer " .. apiKey },
+                        { field = "X-Tweller-Key", value = apiKey },
                     }
 
                     -- Generous timeout: big JPEGs on slow connections
@@ -958,6 +976,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                             onServerCount = onServerCount + 1
                         end
                         if nameBase then sentName = jsonValue( respBody, "filename" ) or sentName end
+                        uploadedStems[ #uploadedStems + 1 ] = Common.stem( sourceName )
                         log( "Uploaded: " .. sourceName .. " as " .. sentName )
                     else
                         failedCount = failedCount + 1
@@ -1015,6 +1034,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
             local body = LrHttp.post( readyUrl, "api_key=" .. urlencode( apiKey ), {
                 { field = "Content-Type",  value = "application/x-www-form-urlencoded" },
                 { field = "Authorization", value = "Bearer " .. apiKey },
+                { field = "X-Tweller-Key", value = apiKey },
             }, "POST", 30 )
             if body and jsonBool( body, "ok" ) then
                 -- An older website does not say whether the email went.
@@ -1038,6 +1058,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
             local body = LrHttp.post( base .. "/originals/" .. sessionCode .. ( isPreviews and "/offer" or "/ready" ), "api_key=" .. urlencode( apiKey ), {
                 { field = "Content-Type",  value = "application/x-www-form-urlencoded" },
                 { field = "Authorization", value = "Bearer " .. apiKey },
+                { field = "X-Tweller-Key", value = apiKey },
             }, "POST", 30 )
             if body and jsonBool( body, "ok" ) then
                 deliveredMsg = isPreviews and "\n\nThe client has been emailed the offer." or "\n\nThe client has been emailed that their originals are ready."
@@ -1061,6 +1082,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
 
         local body = LrHttp.get( advanceUrl, {
             { field = "Authorization", value = "Bearer " .. apiKey },
+            { field = "X-Tweller-Key", value = apiKey },
         }, 30 )
         if body and jsonBool( body, "ok" ) then
             if targetStage == "delivered" then
@@ -1075,6 +1097,34 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
         else
             deliveredMsg = "\n\nWarning: could not update session status: " .. tostring( body )
             log( "Stage advance warning: " .. tostring( body ) )
+        end
+    end
+
+    -- Delivery check: are all of the client's picks in the gallery now?
+    if uploadToSite and uploadTarget == 'gallery' and uploadedCount > 0 then
+        local prefs = Common.prefs()
+        if trim( prefs.apiKey ) == '' then -- first export before the plug-in settings were filled in
+            prefs.apiKey, prefs.siteUrl = apiKey, siteUrl
+        end
+        local okSel, sel = LrTasks.pcall( Common.selections, sessionCode )
+        if okSel and type( sel ) == 'table' and sel.submitted and sel.picks then
+            local stems = {}
+            for _, st in ipairs( uploadedStems ) do stems[ #stems + 1 ] = st end
+            for _, st in ipairs( Common.galleryStems( sessionCode ) or {} ) do stems[ #stems + 1 ] = st end
+            local missing = {}
+            for _, pick in ipairs( sel.picks ) do
+                local found = false
+                for _, st in ipairs( stems ) do
+                    if Common.matchesFrame( st, pick.frame ) then found = true; break end
+                end
+                if not found then missing[ #missing + 1 ] = pick.frame end
+            end
+            if #missing == 0 then
+                deliveredMsg = deliveredMsg .. "\n\nAll " .. #sel.picks .. " photos the client chose are in the gallery."
+            else
+                deliveredMsg = deliveredMsg .. "\n\nStill missing " .. #missing .. " of the client's " .. #sel.picks .. " picks: "
+                    .. table.concat( missing, ", ", 1, math.min( #missing, 15 ) ) .. ( #missing > 15 and " …" or "" )
+            end
         end
     end
 
@@ -1103,6 +1153,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     if onServerCount > 0 then
         local storage = LrHttp.get( base .. "/automation/storage?api_key=" .. urlencode( apiKey ), {
             { field = "Authorization", value = "Bearer " .. apiKey },
+            { field = "X-Tweller-Key", value = apiKey },
         }, 30 )
         if storage and jsonBool( storage, "active" ) then
             summary = summary .. "\n\nOn the website for now: " .. onServerCount .. ". The photo storage could not be reached, so these will move there later."

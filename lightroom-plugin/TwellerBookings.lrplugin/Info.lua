@@ -2,8 +2,13 @@ return {
     LrSdkVersion        = 10.0,
     LrSdkMinimumVersion = 6.0,
     LrToolkitIdentifier = 'com.twellerstudios.lightroom.bookings',
-    LrPluginName        = 'Tweller Bookings - Auto Upload',
+    LrPluginName        = 'Tweller Bookings + Studio',
     LrPluginInfoUrl     = 'https://twellerstudios.com',
+
+    LrPluginInfoProvider = 'PluginInfo.lua',
+    LrInitPlugin         = 'Init.lua',
+    LrShutdownPlugin     = 'Shutdown.lua',
+    LrMetadataProvider   = 'Metadata.lua',
 
     LrExportServiceProvider = {
         title                = 'Tweller Bookings - Auto Upload',
@@ -11,15 +16,24 @@ return {
         builtInPresetsDir    = 'presets',
     },
 
-    -- Library > Plug-in Extras, and File > Plug-in Extras
+    -- Library › Plug-in Extras
     LrLibraryMenuItems = {
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
         { title = 'Get RAW Files...', file = 'GetRaws.lua' },
+        { title = 'Tweller Studio: Sync client picks',      file = 'StudioPicks.lua' },
+        { title = 'Tweller Studio: Import shoot RAWs now',  file = 'StudioImport.lua' },
+        { title = 'Tweller Studio: Check delivery',         file = 'StudioCheck.lua' },
+        { title = 'Tweller Studio: Studio Sync on / off',   file = 'StudioAuto.lua' },
     },
+    -- File › Plug-in Extras (same tools)
     LrExportMenuItems = {
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
         { title = 'Get RAW Files...', file = 'GetRaws.lua' },
+        { title = 'Tweller Studio: Sync client picks',      file = 'StudioPicks.lua' },
+        { title = 'Tweller Studio: Import shoot RAWs now',  file = 'StudioImport.lua' },
+        { title = 'Tweller Studio: Check delivery',         file = 'StudioCheck.lua' },
+        { title = 'Tweller Studio: Studio Sync on / off',   file = 'StudioAuto.lua' },
     },
 
-    VERSION = { major = 2, minor = 8, revision = 1 },
+    VERSION = { major = 3, minor = 3, revision = 0 },
 }

@@ -23,7 +23,7 @@ local lib = {
             return '{"ok":true}', { status = 200 }
         end,
     },
-    LrPathUtils = { leafName = function( p ) return ( p:match( '[^/]+$' ) ) end, child = function( a, b ) return a .. '/' .. b end },
+    LrPathUtils = { getStandardFilePath = function() return '/nowhere' end, extension = function( p ) return p:match( '%.([^.]*)$' ) end, leafName = function( p ) return ( p:match( '[^/]+$' ) ) end, child = function( a, b ) return a .. '/' .. b end },
     LrFileUtils = {
         delete = function() end, createAllDirectories = function() end,
         copy = function( _, to ) copies[#copies + 1] = to; onDisk[to] = true end,

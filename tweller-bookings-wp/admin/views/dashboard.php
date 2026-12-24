@@ -2,7 +2,10 @@
 <div class="wrap tf2-wrap">
     <div class="tf2-page-header">
         <h1>Dashboard</h1>
-        <a href="<?php echo admin_url( 'admin.php?page=tweller-flow-2-new' ); ?>" class="tf2-btn tf2-btn--primary tf2-btn--lg">+ New Session</a>
+        <div class="tf2-btn-group">
+            <a href="<?php echo admin_url( 'admin.php?page=tweller-flow-2-card' ); ?>" class="tf2-btn tf2-btn--secondary tf2-btn--lg">Upload from Card</a>
+            <a href="<?php echo admin_url( 'admin.php?page=tweller-flow-2-new' ); ?>" class="tf2-btn tf2-btn--primary tf2-btn--lg">+ New Session</a>
+        </div>
     </div>
 
     <!-- Stats -->

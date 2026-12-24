@@ -18,6 +18,7 @@ return {
 
     -- Library › Plug-in Extras
     LrLibraryMenuItems = {
+        { title = 'Mark Client Picks', file = 'MarkPicksMenu.lua' },
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
         { title = 'Get RAW Files...', file = 'GetRaws.lua' },
         { title = 'Tweller Studio: Sync client picks',      file = 'StudioPicks.lua' },
@@ -27,6 +28,7 @@ return {
     },
     -- File › Plug-in Extras (same tools)
     LrExportMenuItems = {
+        { title = 'Mark Client Picks', file = 'MarkPicksMenu.lua' },
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
         { title = 'Get RAW Files...', file = 'GetRaws.lua' },
         { title = 'Tweller Studio: Sync client picks',      file = 'StudioPicks.lua' },
@@ -35,5 +37,5 @@ return {
         { title = 'Tweller Studio: Studio Sync on / off',   file = 'StudioAuto.lua' },
     },
 
-    VERSION = { major = 3, minor = 3, revision = 0 },
+    VERSION = { major = 3, minor = 4, revision = 0 },
 }

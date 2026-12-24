@@ -53,6 +53,15 @@ class TwellerFlow2_Admin {
 
         add_submenu_page(
             'tweller-flow-2',
+            'Upload from Card',
+            'Upload from Card',
+            'manage_options',
+            'tweller-flow-2-card',
+            array( $this, 'page_card_upload' )
+        );
+
+        add_submenu_page(
+            'tweller-flow-2',
             'Notifications',
             'Notifications',
             'manage_options',
@@ -803,6 +812,13 @@ class TwellerFlow2_Admin {
      */
     public function page_gift_cards() {
         include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/gift-cards.php';
+    }
+
+    public function page_card_upload() {
+        $v = TWELLER_FLOW_2_VERSION;
+        wp_enqueue_style( 'tweller-card-upload', TWELLER_FLOW_2_PLUGIN_URL . 'admin/css/card-upload.css', array(), $v );
+        wp_enqueue_script( 'tweller-card-upload', TWELLER_FLOW_2_PLUGIN_URL . 'admin/js/card-upload.js', array( 'tweller-flow-2-admin' ), $v, true );
+        include TWELLER_FLOW_2_PLUGIN_DIR . 'admin/views/card-upload.php';
     }
 
     public function page_offerings() {

@@ -176,6 +176,7 @@ class TwellerFlow2_Culling {
             original_filename varchar(255) NOT NULL,
             frame varchar(60) NOT NULL DEFAULT '',
             flags varchar(60) NOT NULL DEFAULT '',
+            source_key varchar(170) NOT NULL DEFAULT '',
             sort_order int DEFAULT 0,
             uploaded_at datetime DEFAULT CURRENT_TIMESTAMP,
             storage varchar(10) NOT NULL DEFAULT 'local',
@@ -1296,12 +1297,29 @@ class TwellerFlow2_Culling {
 
     // ── Admin: Upload Proof ────────────────────────────
 
+    /** From the dashboard. A photo from a memory card comes with a key and is only ever added once. */
     public static function rest_upload_admin( $request ) {
         $code = sanitize_text_field( $request['code'] );
         $session = TwellerFlow2_Session::get_by_code( $code );
         if ( ! $session ) {
             return new WP_Error( 'not_found', 'Session not found', array( 'status' => 404 ) );
         }
+        $key = TwellerFlow2_Card_Upload::clean_key( $request->get_param( 'source_key' ) );
+        if ( $key === '' ) return self::add_admin_proof( $request, $session, $code, '' );
+
+        TwellerFlow2_Studio::ensure_columns();
+        if ( ! TwellerFlow2_Card_Upload::lock( $session->id, $key ) ) {
+            return new WP_Error( 'busy', 'This photo is still being saved', array( 'status' => 503 ) );
+        }
+        $had = TwellerFlow2_Card_Upload::find( $session->id, $key );
+        $res = $had
+            ? rest_ensure_response( array( 'ok' => true, 'proof_id' => (int) $had->id, 'filename' => $had->filename, 'already' => true ) )
+            : self::add_admin_proof( $request, $session, $code, $key );
+        TwellerFlow2_Card_Upload::unlock( $session->id, $key );
+        return $res;
+    }
+
+    private static function add_admin_proof( $request, $session, $code, $key ) {
 
         // Auto-enable culling when admin uploads proofs
         if ( ! self::is_culling_enabled( $session->id ) ) {
@@ -1364,14 +1382,21 @@ class TwellerFlow2_Culling {
             "SELECT MAX(sort_order) FROM $table WHERE session_id = %d", $session->id
         ));
 
-        $wpdb->insert( $table, array(
+        $original = $key !== '' ? sanitize_file_name( $file['name'] ) : $filename;
+        $row      = array(
             'session_id'        => $session->id,
             'session_code'      => $code,
             'filename'          => $filename,
-            'original_filename' => $filename,
+            'original_filename' => $original,
             'sort_order'        => ( $max_order ?? -1 ) + 1,
             'uploaded_at'       => current_time( 'mysql' ),
-        ));
+        );
+        if ( $key !== '' ) $row['source_key'] = $key;
+        if ( ! $wpdb->insert( $table, $row ) ) {
+            @unlink( $dest );
+            @unlink( $thumb_path );
+            return new WP_Error( 'not_saved', 'Could not save the photo', array( 'status' => 500 ) );
+        }
 
         $proof_id = (int) $wpdb->insert_id;
         $stored   = self::to_bucket( $proof_id );

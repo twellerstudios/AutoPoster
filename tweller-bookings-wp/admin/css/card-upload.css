@@ -1,0 +1,68 @@
+/* Upload from Card */
+#tw-card { max-width: 1180px; }
+#tw-card [hidden] { display: none !important; }
+.tw-link { padding: 0; border: 0; background: none; color: #2563EB; font: inherit; text-decoration: underline; cursor: pointer; }
+.tw-notice { margin: 0 0 16px; padding: 14px 18px; border-radius: 12px; background: #FEF3C7; color: #78350F; font-size: 15px; font-weight: 600; }
+.tw-notice.is-good { background: #D1FAE5; color: #065F46; font-size: 18px; }
+.tw-notice.is-busy { background: #DBEAFE; color: #1E3A8A; }
+.tw-pick { margin: 0 0 24px; padding: 40px 20px; border: 2px dashed #CBD5E1; border-radius: 16px; background: #fff; color: #374151; text-align: center; }
+.tw-pick.is-over { border-color: #3B82F6; background: #EFF6FF; }
+.tw-pick h2 { margin: 12px 0 6px; font-size: 22px; }
+.tw-pick p { margin: 0 0 18px; font-size: 15px; color: #6B7280; }
+.tw-pick .tw-pick__small { margin: 16px 0 0; font-size: 13px; }
+.tw-pick.is-small { padding: 16px 20px; }
+.tw-pick.is-small svg, .tw-pick.is-small .tw-pick__small { display: none; }
+.tw-pick.is-small h2 { margin: 0 0 4px; font-size: 16px; }
+.tw-pick.is-small p { margin: 0 0 10px; font-size: 13px; }
+
+.tw-day { margin: 28px 0 10px; font-size: 18px; font-weight: 700; color: #111827; }
+.tw-shoot, .tw-send { margin: 0 0 18px; padding: 18px; border: 1px solid #E5E7EB; border-radius: 16px; background: #fff; }
+.tw-shoot__head { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center; margin: 0 0 14px; }
+.tw-shoot__when { flex: 1 1 200px; }
+.tw-shoot__when strong { display: block; font-size: 17px; color: #111827; }
+.tw-shoot__when span, .tw-muted { color: #6B7280; font-size: 13px; }
+.tw-who { display: inline-flex; flex-direction: column; align-items: flex-start; min-width: 220px; padding: 8px 14px; border: 1px solid #D1D5DB; border-radius: 10px; background: #fff; color: #111827; font: inherit; text-align: left; cursor: pointer; }
+.tw-who strong { font-size: 15px; }
+.tw-who span { font-size: 12px; color: #6B7280; }
+.tw-who.is-empty { border: 2px solid #F59E0B; background: #FFFBEB; }
+.tw-hint { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; background: #FFFBEB; color: #78350F; font-size: 13px; }
+.tw-tools { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 10px; font-size: 13px; }
+.tw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; max-height: 470px; overflow: auto; padding: 2px; }
+.tw-tile { position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 10px; background: #E5E7EB; }
+.tw-tile__main { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.tw-tile img { width: 100%; height: 100%; object-fit: cover; display: block; transform: scale(1.14) rotate(var(--rot, 0deg)); }
+.tw-tile__name { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 6px 4px; background: linear-gradient(transparent, rgba(0, 0, 0, .7)); color: #fff; font-size: 10px; text-align: left; pointer-events: none; }
+.tw-tile__mark { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border: 2px solid #fff; border-radius: 50%; background: rgba(0, 0, 0, .35); color: transparent; font-size: 14px; font-weight: 700; line-height: 20px; text-align: center; pointer-events: none; }
+.tw-tile.is-on .tw-tile__mark { background: #2563EB; color: #fff; }
+.tw-tile:not(.is-on) img { opacity: .4; }
+.tw-tile.is-there .tw-tile__mark { background: #059669; color: #fff; }
+.tw-tile__main:focus-visible { outline: 3px solid #2563EB; outline-offset: -3px; }
+.tw-tile__split { position: absolute; left: 6px; top: 6px; padding: 3px 7px; border: 0; border-radius: 6px; background: #fff; color: #111827; font: 600 10px/1.3 inherit; font-family: inherit; opacity: 0; cursor: pointer; }
+.tw-tile:hover .tw-tile__split, .tw-tile__split:focus { opacity: 1; }
+.tw-go { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 14px 0 0; }
+.tw-older { width: 100%; justify-content: center; }
+
+.tw-send { border: 2px solid #BFDBFE; }
+.tw-send.is-done { border-color: #A7F3D0; }
+.tw-send__top { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; }
+.tw-send__top strong { font-size: 18px; }
+.tw-send__top b { font-size: 22px; font-variant-numeric: tabular-nums; }
+.tw-bar { height: 10px; margin: 10px 0; overflow: hidden; border-radius: 6px; background: #E5E7EB; }
+.tw-bar i { display: block; height: 100%; width: 0; border-radius: 6px; background: #2563EB; transition: width .3s; }
+.is-done .tw-bar i { background: #059669; }
+.tw-send .tw-bad { margin: 8px 0 0; color: #B91C1C; font-size: 13px; }
+.tw-strip { display: flex; gap: 4px; margin: 12px 0 0; overflow: hidden; height: 58px; }
+.tw-strip img { height: 58px; width: 58px; flex: 0 0 58px; border-radius: 8px; object-fit: cover; }
+
+.tw-dialog { width: min(560px, calc(100vw - 32px)); max-height: 80vh; padding: 0; border: 0; border-radius: 16px; box-shadow: 0 20px 60px rgba(0, 0, 0, .3); font-family: 'Inter', -apple-system, sans-serif; }
+.tw-dialog::backdrop { background: rgba(17, 24, 39, .5); }
+.tw-dialog__head { position: sticky; top: 0; display: flex; gap: 10px; padding: 16px; border-bottom: 1px solid #E5E7EB; background: #fff; }
+.tw-dialog__head input { flex: 1; min-height: 42px; padding: 0 14px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 16px; }
+.tw-dialog__list { padding: 8px; }
+.tw-dialog__list h3 { margin: 10px 10px 4px; font-size: 12px; color: #6B7280; }
+.tw-client { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 12px; border: 0; border-radius: 10px; background: none; color: #111827; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.tw-client:hover, .tw-client:focus { background: #EFF6FF; outline: none; }
+.tw-client span { color: #6B7280; font-size: 13px; text-align: right; }
+@media (max-width: 600px) { .tw-who { width: 100%; } .tw-tile__split { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tw-bar i { transition: none; } }
+#tw-sending, #tw-shoots { scroll-margin-top: 120px; }

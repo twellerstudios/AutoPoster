@@ -25,7 +25,7 @@ class TwellerFlow2_Studio {
 
     const API_VERSION         = 1;
     const DEFAULT_EXTRA_PRICE = 50;
-    const SCHEMA_VERSION      = 1;
+    const SCHEMA_VERSION      = 2;
     const FLAGS               = array( 'studio_pick', 'client_heart' );
     const NS                  = 'tweller-flow-2/v1';
 
@@ -85,6 +85,7 @@ class TwellerFlow2_Studio {
         $cols = array(
             'frame' => "varchar(60) NOT NULL DEFAULT '' AFTER `original_filename`",
             'flags' => "varchar(60) NOT NULL DEFAULT '' AFTER `frame`",
+            'source_key' => "varchar(170) NOT NULL DEFAULT '' AFTER `flags`", // which file on the memory card
         );
         foreach ( $cols as $name => $def ) {
             if ( ! $wpdb->get_results( $wpdb->prepare( "SHOW COLUMNS FROM `$table` LIKE %s", $name ) ) ) {
@@ -367,6 +368,7 @@ class TwellerFlow2_Studio {
             array( "/studio/session/$code/proof", 'POST', 'rest_proof' ),
             array( "/studio/session/$code/publish", 'POST', 'rest_publish' ),
             array( "/studio/session/$code/selections", 'GET', 'rest_selections' ),
+            array( '/studio/picks', 'GET', 'rest_picks' ),
             array( "/studio/session/$code/extras-paid", 'POST', 'rest_extras_paid' ),
             array( "/studio/session/$code/flags", 'POST', 'rest_flags' ),
         );
@@ -628,13 +630,8 @@ class TwellerFlow2_Studio {
     }
 
     /** The client's picks, by frame, for the desktop app and Lightroom. */
-    public static function rest_selections( $request ) {
-        $session = self::session_or_error( $request );
-        if ( is_wp_error( $session ) ) return $session;
-        self::ensure_columns();
-        $submitted = get_option( 'tweller_culling_submitted_' . $session->id, false );
-        $proofs = array();
-        foreach ( TwellerFlow2_Culling::get_proofs( $session->id ) as $p ) $proofs[ (int) $p->id ] = $p;
+    /** What the client chose, in their order. `taken` is the camera's own time, for photos uploaded from the card. */
+    private static function picks_of( $session, $proofs ) {
         $plan   = class_exists( 'TwellerFlow2_Backdrop_Edits' ) ? TwellerFlow2_Backdrop_Edits::plan_for( $session ) : null;
         $assign = $plan ? (array) ( $plan['assign'] ?? array() ) : array();
 
@@ -646,12 +643,57 @@ class TwellerFlow2_Studio {
             $picks[] = array(
                 'frame'    => $proof ? self::proof_frame( $proof ) : self::frame_of( $s->filename ),
                 'filename' => $s->filename,
+                'taken'    => $proof ? substr( (string) strtok( (string) $proof->source_key, '|' ), 0, 19 ) : '',
                 'star'     => (int) $s->star_rating,
                 'extra'    => (int) $s->star_rating === 2,
                 'order'    => $order,
                 'backdrop' => (string) ( $assign[ (int) $s->proof_id ]['key'] ?? '' ),
             );
         }
+        return $picks;
+    }
+
+    /**
+     * Every client who has sent their choices lately, for Lightroom's Mark
+     * Client Picks: it finds the photos itself, so no shoot code is needed.
+     */
+    public static function rest_picks( $request ) {
+        global $wpdb;
+        self::ensure_columns();
+        $days = min( 365, max( 1, (int) ( $request->get_param( 'days' ) ?: 90 ) ) );
+        $from = gmdate( 'Y-m-d H:i:s', strtotime( current_time( 'mysql' ) ) - $days * DAY_IN_SECONDS );
+        $pre  = 'tweller_culling_submitted_';
+        $rows = $wpdb->get_results( $wpdb->prepare(
+            "SELECT option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s AND option_value >= %s ORDER BY option_value DESC LIMIT 100",
+            $wpdb->esc_like( $pre ) . '%', $from
+        ) );
+        $list = array();
+        foreach ( (array) $rows as $r ) {
+            $session = TwellerFlow2_Session::get( (int) substr( $r->option_name, strlen( $pre ) ) );
+            if ( ! $session ) continue;
+            $proofs = array();
+            foreach ( TwellerFlow2_Culling::get_proofs( $session->id ) as $p ) $proofs[ (int) $p->id ] = $p;
+            $picks = self::picks_of( $session, $proofs );
+            if ( ! $picks ) continue;
+            $list[] = array(
+                'code'         => $session->tracking_code,
+                'client_name'  => $session->client_name,
+                'date'         => (string) $session->session_date,
+                'submitted_at' => (string) $r->option_value,
+                'picks'        => $picks,
+            );
+        }
+        return rest_ensure_response( array( 'ok' => true, 'sessions' => $list ) );
+    }
+
+    public static function rest_selections( $request ) {
+        $session = self::session_or_error( $request );
+        if ( is_wp_error( $session ) ) return $session;
+        self::ensure_columns();
+        $submitted = get_option( 'tweller_culling_submitted_' . $session->id, false );
+        $proofs = array();
+        foreach ( TwellerFlow2_Culling::get_proofs( $session->id ) as $p ) $proofs[ (int) $p->id ] = $p;
+        $picks  = self::picks_of( $session, $proofs );
         $flags = array();
         foreach ( $proofs as $p ) {
             $f = self::proof_flags( $p );

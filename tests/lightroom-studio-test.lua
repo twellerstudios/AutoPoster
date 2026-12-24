@@ -64,6 +64,6 @@ ok( sent and sent.LR_jpeg_quality == 1 and sent.sessionCode == '20-Dec-Ann' and 
 local I = dofile( DIR .. 'Info.lua' )
 local all = true
 for _, m in ipairs( I.LrLibraryMenuItems ) do local f = io.open( DIR .. m.file ); if f then f:close() else all = false end end
-ok( all and #I.LrLibraryMenuItems == 6 and I.VERSION.major == 3 and I.LrToolkitIdentifier == 'com.twellerstudios.lightroom.bookings', 'all six menu items, same plug-in id' )
+ok( all and #I.LrLibraryMenuItems == 7 and I.VERSION.major == 3 and I.LrToolkitIdentifier == 'com.twellerstudios.lightroom.bookings', 'all seven menu items, same plug-in id' )
 os.execute( 'rm -r ' .. dir )
 print( fails == 0 and 'ALL PASS' or fails .. ' FAILED' ); os.exit( fails )

@@ -6,7 +6,7 @@ INSTALL / UPDATE:
    folder it runs from. Then close Lightroom.
 2. In that place, copy the old "TwellerBookings.lrplugin" folder somewhere else
    as a backup, delete it, and put this one there with the same name.
-3. Open Lightroom. Plug-in Manager should say Tweller Bookings + Studio 3.3.
+3. Open Lightroom. Plug-in Manager should say Tweller Bookings + Studio 3.4.
    Your website, API key and Photos folder are still filled in; click
    Test connection to check.
 Keep only one Tweller Bookings in the list: they share one set of settings, so
@@ -25,6 +25,16 @@ EXPORT AN ALBUM:
    -002...) at JPEG quality 100, in the album and in your local folder.
    Culling proofs and white background previews keep the camera names and stay
    small: the client's choices are matched to your photos by name.
+
+MARK WHAT THE CLIENT CHOSE ON YOUR RAWS:
+1. Import the RAWs from the memory card as usual. No need to rename them.
+2. Library > Plug-in Extras > Mark Client Picks. There is nothing to type.
+3. Every client who has sent their choices is matched by file name and the time
+   each photo was taken. Picks get a flag; 1 star and blue is included, 2 stars
+   and purple is an extra. "Client pick" and "Backdrop" are in the Metadata
+   panel, and each client gets a "Client picks" collection.
+Run it again whenever another client has chosen. Stars and colours you changed
+on photos already marked are left alone.
 
 SELL THE FULL SET:
 1. Select the whole shoot. File > Export > Tweller Bookings.

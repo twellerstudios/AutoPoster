@@ -53,6 +53,18 @@ final class DriveClient {
         List<String> gateways();
     }
 
+    /** A memory card plugged into the phone itself. Its files have addresses under CARD and are read here like the drive's. */
+    interface Card {
+        List<Entry> list(String path) throws IOException;
+        long size(String path) throws IOException;
+        byte[] part(String path, long from, int size) throws IOException;
+        void send(String path, long from, long upTo, OutputStream out, Progress p) throws IOException;
+    }
+    static final String CARD = "/@card";
+    Card card;
+    private boolean onCard(String path) { return card != null && (path.equals(CARD) || path.startsWith(CARD + "/")); }
+    private static String inCard(String path) { return path.substring(CARD.length()); }
+
     static final class Entry {
         final String name; final boolean dir; final long size; final long modified;
         Entry(String name, boolean dir, long size, long modified) { this.name = name; this.dir = dir; this.size = size; this.modified = modified; }
@@ -277,6 +289,7 @@ final class DriveClient {
 
     /** What is in a folder. "/" lists the drive's shares. */
     List<Entry> list(final String path) throws IOException {
+        if (onCard(path)) return card.list(inCard(path));
         final List<Entry> out = new ArrayList<>();
         final String p = clean(path);
         if (p.isEmpty()) {
@@ -302,6 +315,7 @@ final class DriveClient {
 
     /** The first bytes of a file: enough for the capture time. */
     byte[] head(final String path, final int max) throws IOException {
+        if (onCard(path)) return card.part(inCard(path), 0, max);
         return withDrive(new Op<byte[]>() { public byte[] run() throws IOException {
             try (SmbFile f = at(clean(path), false); InputStream in = f.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -315,6 +329,11 @@ final class DriveClient {
 
     /** Part of a file, from a place inside it. */
     byte[] part(final String path, final long from, final int size) throws IOException {
+        if (onCard(path)) {
+            byte[] b = card.part(inCard(path), from, size);
+            if (b.length != size) throw new IOException("Only " + b.length + " of " + size + " bytes arrived.");
+            return b;
+        }
         return withDrive(new Op<byte[]>() { public byte[] run() throws IOException {
             try (SmbFile f = at(clean(path), false); InputStream in = f.getInputStream()) {
                 skip(in, from);
@@ -328,6 +347,7 @@ final class DriveClient {
     }
 
     long size(final String path) throws IOException {
+        if (onCard(path)) return card.size(inCard(path));
         return withDrive(new Op<Long>() { public Long run() throws IOException {
             try (SmbFile f = at(clean(path), false)) { return f.length(); }
         } });
@@ -354,6 +374,15 @@ final class DriveClient {
         return new Peek(real ? jpeg : null, p.turn, p.taken);
     }
 
+    /** The pictures inside a photo, smallest first. */
+    List<PhotoPeek.Inner> inside(String path, int[] turn) throws IOException {
+        PhotoPeek p = new PhotoPeek(head(path, 262144));
+        turn[0] = p.turn;
+        List<PhotoPeek.Inner> all = new ArrayList<>(p.pictures);
+        java.util.Collections.sort(all, new java.util.Comparator<PhotoPeek.Inner>() { public int compare(PhotoPeek.Inner a, PhotoPeek.Inner b) { return Long.compare(a.size, b.size); } });
+        return all;
+    }
+
     interface Progress { void at(long done, long of); }
 
     /** Copies a whole file to the phone. A cut-off copy is an error, never a half photo. */
@@ -373,6 +402,7 @@ final class DriveClient {
      * and carries on from the same byte, so nothing is written twice.
      */
     void send(final String path, final long from, final long upTo, final OutputStream out, final Progress p) throws IOException {
+        if (onCard(path)) { card.send(inCard(path), from, upTo, out, p); return; }
         final long[] pos = { from };
         final IOException[] sink = new IOException[1];
         int tries = 0;

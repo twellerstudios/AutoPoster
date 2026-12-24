@@ -81,3 +81,15 @@
 .tw-count button { min-width: 46px; min-height: 46px; padding: 0 10px; border: 1px solid #D1D5DB; border-radius: 10px; background: #fff; color: #111827; font: 600 16px/1 inherit; font-family: inherit; cursor: pointer; }
 .tw-count button:hover { background: #EFF6FF; }
 .tw-count input { width: 84px; min-height: 46px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 20px; font-weight: 700; text-align: center; }
+
+.tw-look { max-width: 460px; margin: 4px auto 18px; text-align: left; }
+.tw-look[hidden] { display: none; }
+.tw-look__row { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; color: #111827; }
+.tw-look__row span { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+.tw-pick .tw-look p { margin: 0; min-height: 1.5em; font-size: 13px; }
+.tw-bar.is-moving i { width: 35%; animation: tw-along 1.3s ease-in-out infinite; }
+@keyframes tw-along { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.tw-look__pics { display: flex; gap: 6px; height: 56px; margin-top: 8px; overflow: hidden; }
+.tw-look__pics:empty { display: none; }
+.tw-look__pics img { width: 56px; height: 56px; flex: none; border-radius: 6px; object-fit: cover; }
+.is-looking h2, .is-looking > p, .is-looking > button { display: none; }

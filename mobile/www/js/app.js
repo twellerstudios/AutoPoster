@@ -426,7 +426,7 @@
         var id = item.id || item.filename;
         if (smalls.has(id)) return smalls.get(id);
         var p;
-        if (item.type === 'raw') p = TwellerWD.isOpen() ? TwellerWD.thumb({ path: item.wdPath, size: item.size, name: item.filename }).ready.then(function (t) { return t.url; }) : Promise.reject(new Error('The drive is not connected.'));
+        if (item.type === 'raw') p = TwellerWD.canRead(item.wdPath) ? TwellerWD.thumb({ path: item.wdPath, size: item.size, name: item.filename }).ready.then(function (t) { return t.url; }) : Promise.reject(new Error('The drive is not connected.'));
         else p = smallLine = smallLine.catch(function () {}).then(function () { return shrink(item.blob); });
         smalls.set(id, p);
         p.catch(function () { smalls.delete(id); });
@@ -2352,6 +2352,90 @@
     //  UPLOAD FOR CULLING (proofs — resized, watermarked server-side)
     // ═════════════════════════════════════════════════════════════
 
+    /** What this client has for culling already: online, on its way, or waiting and why. Keeps itself up to date. */
+    var onlineProofs = {};
+    function uploadedCard(d) {
+        var s = d.session, code = s.tracking_code, key = code + '|proof', c = d.culling || {}, online = onlineProofs[code] || null, sig = '', busy = false, again = false, loaded = false;
+        var box = el('<div class="card upd" data-live hidden><div class="upd__top"><div><div class="upd__num"></div><div class="upd__sub"></div></div><button class="link">See all</button></div><div class="progress" hidden><div class="progress__bar"></div></div><div class="upd__wait" hidden><p class="hint"></p><button class="btn btn--sm"></button></div><div class="job__pics"></div></div>');
+        var q = function (x) { return box.querySelector(x); };
+        q('.link').addEventListener('click', function () { push(function () { renderProofs(code, s.client_name); }); });
+        var go = q('.upd__wait .btn');
+        go.addEventListener('click', async function () {
+            go.disabled = true;
+            var wait = (await qAll()).filter(function (i) { return keyOf(i) === key && i.status !== 'done'; });
+            await startUpload(wait, await connectionType(), wait.reduce(function (a, i) { return a + (i.size || 0); }, 0));
+            go.disabled = false;
+            box._live();
+        });
+
+        async function load() {
+            try { online = onlineProofs[code] = (await TwellerApi.fetchProofs(code)).proofs; loaded = true; } catch (e) { /* what is known stays */ }
+            paint();
+        }
+        async function paint() {
+            if (busy) { again = true; return; }
+            busy = true;
+            var mine = (await qAll()).filter(function (i) { return keyOf(i) === key; }), way = await connectionType();
+            var names = {};
+            (online || []).forEach(function (p) { names[rawStem(p.filename)] = true; });
+            var fresh = mine.filter(function (i) { return i.status === 'done' && !names[rawStem(i.filename)]; });
+            var wait = mine.filter(function (i) { return i.status !== 'done' && !names[rawStem(i.filename)]; }), bad = wait.filter(function (i) { return i.status === 'error'; });
+            // Until the list is here: what the client's page said
+            var n = online ? online.length + (loaded ? fresh.length : 0) : Math.max(c.proof_count || 0, fresh.length), going = state.up && (feedFor(key) || state.up.item && keyOf(state.up.item) === key);
+            box.hidden = !n && !wait.length && !going;
+            q('.upd__num').textContent = nPhotos(n) + ' uploaded';
+            q('.upd__sub').textContent = c.submitted ? 'They have sent their choices.' : c.ready ? 'The client is choosing.' : n ? 'The client has not been told yet.' : '';
+            q('.link').hidden = !n;
+            q('.upd__wait').hidden = !wait.length || !!going;
+            q('.upd__wait .hint').textContent = nPhotos(wait.length) + (bad.length === wait.length ? ' did not upload. ' + (bad[0] && bad[0].error || '') : wait.length === 1 ? ' is waiting on this phone. ' : ' are waiting on this phone. ') +
+                (bad.length === wait.length ? '' : way === 'none' ? 'There is no internet right now.' : way === 'cellular' ? 'You are on mobile data, so they wait for Wi-Fi unless you send them now.' : state.up ? 'They go after what is uploading now.' : '');
+            go.hidden = way === 'none' || !!state.up;
+            go.textContent = bad.length === wait.length ? 'Try again' : 'Upload ' + (wait.length === 1 ? 'it' : 'them') + ' now';
+
+            var tiles = wait.concat(fresh).map(function (i) { return { item: i, st: i.status }; }).concat((online || []).slice().reverse().map(function (p) { return { p: p }; }));
+            if (!online) (c.preview || []).forEach(function (p) { tiles.push({ p: { thumb_url: p.thumb } }); });
+            var show = tiles.slice(0, 15), grid = q('.job__pics'), more = Math.max(n + wait.length, tiles.length) - show.length;
+            var now = show.map(function (t) { return t.item ? t.item.id + t.st : t.p.thumb_url; }).join() + more;
+            if (now !== grid._was) {
+                grid._was = now;
+                grid.innerHTML = '';
+                show.forEach(function (t, k) {
+                    var st = t.item && t.st !== 'done' ? (t.st === 'error' ? 'error' : 'pending') : 'done';
+                    var b = el('<button class="job__p job__p--' + st + '" aria-label="' + esc((t.item || t.p).filename || 'Photo') + '"><span class="job__img">' + (t.p ? '<img src="' + esc(t.p.thumb_url) + '" loading="lazy" alt="">' : ICONS.gallery) + '</span>' +
+                        (more > 0 && k === show.length - 1 ? '<span class="job__rest">+' + more + '</span>' : '<span class="job__st">' + (st === 'done' ? '✓' : st === 'error' ? '!' : '') + '</span>') + '</button>');
+                    if (t.item) smallOf(t.item).then(function (u) { img(b.querySelector('.job__img'), u); }, function () {});
+                    b.addEventListener('click', function () { if (n) q('.link').click(); });
+                    grid.appendChild(b);
+                });
+            }
+            busy = false;
+            if (again) { again = false; paint(); }
+        }
+        box._live = function () {
+            var now = doingFor(code, 'proof'), p = state.q[key] || {}, is = [p.wait, p.done, p.error, !!state.up].join();
+            var running = !!now && (!!state.up || !!taskFor(code, 'proof'));
+            q('.progress').hidden = !running;
+            if (running) { q('.progress__bar').style.width = Math.round(now.part * 100) + '%'; q('.upd__sub').textContent = now.text; }
+            if (is === sig) return;
+            var ended = sig && !state.up && !p.wait;
+            sig = is;
+            if (ended) load(); else paint();
+        };
+        box._live();
+        load();
+        return box;
+    }
+
+    /** Which photos this client has already, online or in Uploads, by name. Null when that can't be known now. */
+    async function alreadyUp(session) {
+        var code = session.tracking_code, names = {};
+        try {
+            var list = await Promise.race([TwellerApi.proofFilenames(code), new Promise(function (_, no) { setTimeout(function () { no(new Error('slow')); }, 6000); })]);
+            list.concat((await qAll()).filter(function (i) { return keyOf(i) === code + '|proof'; }).map(function (i) { return i.filename; })).forEach(function (n) { names[rawStem(n)] = true; });
+            return drive.up = { code: code, names: names };
+        } catch (e) { return null; }
+    }
+
     function renderCullingUpload(d) {
         var s = d.session;
         view.innerHTML = '';
@@ -2360,12 +2444,16 @@
         var wrap = el('<div class="wrap"></div>');
         screen.appendChild(wrap);
 
+        wrap.appendChild(uploadedCard(d));
+        var top = el('<div></div>');
+        wrap.appendChild(top);
+        if (TwellerWD.available()) phoneCard(top, s);
         var card = el(
-            '<div class="card"><div class="card__title">Add proofs</div>' +
-                '<p class="hint" style="margin-top:0;">Photos on this phone go straight up, made smaller on the way. The website adds the Tweller watermark. Grouped by capture time so a card with several shoots on it sorts itself out.</p>' +
-                '<button class="btn btn--dark" id="btn-phone">' + ICONS.gallery + ' Pick from this phone</button>' +
+            '<div class="card"><div class="card__title">From somewhere else</div>' +
+                '<p class="hint" style="margin-top:0;">JPG and RAW both work. Photos are made small on the way up and the website adds the Tweller watermark.</p>' +
+                '<button class="btn btn--ghost" id="btn-phone">' + ICONS.gallery + ' Pick from this phone</button>' +
                 '<button class="btn btn--ghost" id="btn-wd">Open My Passport drive</button>' +
-                '<input type="file" id="file-input" accept="image/jpeg,image/jpg" multiple style="display:none;">' +
+                '<input type="file" id="file-input" accept="image/*" multiple style="display:none;">' +
             '</div>'
         );
         wrap.appendChild(card);
@@ -2376,14 +2464,24 @@
             card.querySelector('#file-input').click();
         });
         card.querySelector('#file-input').addEventListener('change', async function () {
-            var files = Array.from(this.files || []);
+            var all = Array.from(this.files || []), files = all.filter(function (f) { return TwellerWD.isJpeg(f.name) || f.type === 'image/jpeg' || TwellerExif.isRaw(f.name); });
+            this.value = '';
+            if (files.length < all.length) toast(nPhotos(all.length - files.length) + ' left out: only JPG and RAW can be used.', 5000);
             if (!files.length) return;
-            toast('Reading capture times from ' + files.length + ' photos...');
-            var items = [];
-            for (var i = 0; i < files.length; i++) {
-                items.push({ name: files[i].name, date: await TwellerExif.fromFile(files[i]), file: files[i] });
+            var look = lookCard('Reading your photos'), items = [], next = 0;
+            host.innerHTML = '';
+            host.appendChild(look);
+            look.scrollIntoView({ block: 'center' });
+            async function reader() {
+                while (next < files.length) {
+                    var f = files[next++], date = null;
+                    try { date = await TwellerExif.fromFile(f); } catch (e) { /* said when it is opened */ }
+                    items.push({ name: f.name, date: date, file: f, raw: TwellerExif.isRaw(f.name) });
+                    look.step(items.length, files.length);
+                }
             }
-            renderGroups(host, TwellerExif.groupByGap(items, 120), s);
+            await Promise.all([reader(), reader(), reader(), reader()]);
+            if (host.isConnected) renderGroups(host, TwellerExif.groupByGap(items, 120), s);
         });
 
         card.querySelector('#btn-wd').addEventListener('click', function () {
@@ -2404,6 +2502,54 @@
     var drive = { lists: {}, scroll: {}, cards: [], covers: {} };
     var BACKUP = '/Public/Camera Backup';
 
+    /** Something is being read: what, how far, and a bar that always moves. step(n) counts; step(n, of) fills the bar. */
+    function lookCard(title, hint) {
+        var c = el('<div class="card look" role="status"><div class="look__row"><strong>' + esc(title) + '</strong><span></span></div><div class="progress is-moving"><div class="progress__bar"></div></div><p class="hint">' + esc(hint || '') + '</p></div>');
+        var num = c.querySelector('span'), box = c.querySelector('.progress'), bar = c.querySelector('.progress__bar'), began = Date.now();
+        c.step = function (n, of) {
+            num.textContent = of ? n + ' of ' + of : n ? count(n, 'photo') : '';
+            box.classList.toggle('is-moving', !of);
+            if (!of) return;
+            bar.style.width = Math.round(100 * n / of) + '%';
+            var gone = (Date.now() - began) / 1000, left = Math.round(gone / n * (of - n));
+            if (gone > 3) c.querySelector('p').textContent = left > 90 ? 'About ' + Math.round(left / 60) + ' minutes left' : left > 5 ? 'About ' + Math.ceil(left / 5) * 5 + ' seconds left' : 'Almost done';
+        };
+        return c;
+    }
+
+    // ── The camera's card, plugged into the phone ────────────────
+
+    var phoneCards = [];
+    /** Shows the card in `host`, and again when one goes in or comes out. */
+    function phoneCard(host, session) {
+        async function look(state) {
+            state = state || await TwellerWD.phoneCard();
+            drive.phone = state;
+            if (!host.isConnected) return;
+            host.innerHTML = '';
+            if (state.open) { host.appendChild(cardHero({ path: TwellerWD.PHONE, phone: true, other: function () { ask(true); } }, session)); return; }
+            var box = el(state.plugged
+                ? '<div class="sdcard"><div class="sdcard__body"><div class="sdcard__title">Memory card found</div><div class="sdcard__meta">Your phone asks once for each card: tap <strong>Use this folder</strong>, then <strong>Allow</strong>.</div><button class="btn btn--sm">Open the card</button></div></div>'
+                : '<div class="card"><div class="card__title">Camera’s memory card</div><p class="hint" style="margin-top:0;">Plug the card reader into this phone. It shows here when the phone has found it.</p><button class="btn btn--ghost btn--sm">Look for the card</button></div>');
+            box.querySelector('button').addEventListener('click', function () { ask(false); });
+            host.appendChild(box);
+        }
+        async function ask(other) {
+            try {
+                var r = await TwellerWD.openPhoneCard(other);
+                if (r.chosen) forgetPhoneCard();
+                look(r);
+            } catch (e) { toast('Could not open the card. ' + e.message, 5000); }
+        }
+        host._look = look;
+        phoneCards = phoneCards.filter(function (h) { return h.isConnected; }).concat(host);
+        look();
+    }
+    function forgetPhoneCard() {
+        Object.keys(drive.lists).forEach(function (k) { if (TwellerWD.onPhone(k)) delete drive.lists[k]; });
+        Object.keys(drive.scroll).forEach(function (k) { if (TwellerWD.onPhone(k)) delete drive.scroll[k]; });
+    }
+
     function renderDrive() { renderDriveHome(null); }
 
     function renderDriveHome(session) {
@@ -2421,6 +2567,9 @@
             host.appendChild(el('<div class="card"><p class="empty">Only the installed app can open the drive.</p></div>'));
             return;
         }
+        var top = el('<div></div>');
+        wrap.insertBefore(top, host);
+        phoneCard(top, session);
         var log = el('<div></div>');
         wrap.appendChild(driveSettings(function () { openDrive(host, session); }, log));
         wrap.appendChild(log);
@@ -2459,8 +2608,15 @@
         } catch (e) {
             drive.home = null;
             if (!host.isConnected) return;
-            sub('Not connected');
+            var card = drive.phone && drive.phone.plugged;
+            sub(card ? 'Memory card in this phone' : 'Not connected');
             host.innerHTML = '';
+            if (card) {   // working from the card: the drive being off is no trouble
+                var none = el('<p class="hint dnone">My Passport is not connected. <button class="link">Look again</button></p>');
+                none.querySelector('button').addEventListener('click', function () { openDrive(host, session); });
+                host.appendChild(none);
+                return;
+            }
             host.appendChild(driveProblem(e, function () { openDrive(host, session); }));
             host.appendChild(driveLog());
         }
@@ -2480,7 +2636,7 @@
             host.appendChild(want);
         }
         var last = localStorage.getItem('tb_wd_last');
-        if (last && !home.cards.some(function (c) { return last === c.path; })) {
+        if (last && !TwellerWD.onPhone(last) && !home.cards.some(function (c) { return last === c.path; })) {
             var box = el('<div class="card"></div>');
             box.appendChild(driveRow(ICONS.clock, 'Last folder you used', last.split('/').filter(Boolean).join(' / '), last, session));
             host.appendChild(box);
@@ -2561,19 +2717,30 @@
             '<div class="sdcard__body"><div class="sdcard__title">SD card</div><div class="sdcard__meta">Looking at what is on it...</div>' +
             '<div class="btn-row"><button class="btn btn--sm sdcard__open">View photos</button><button class="btn btn--sm btn--line sdcard__save" disabled>Back up</button></div></div></div>'
         );
+        if (card.phone) {
+            box.querySelector('.sdcard__title').textContent = 'Memory card in this phone';
+            box.querySelector('.sdcard__meta').insertAdjacentHTML('afterend', '<div class="progress is-moving"><div class="progress__bar"></div></div>');
+            box.querySelector('.sdcard__save').textContent = 'Other folder';
+            box.querySelector('.sdcard__save').disabled = false;
+            box.querySelector('.sdcard__save').onclick = card.other;
+        }
+        function looked() { var p = box.querySelector('.progress'); if (p) p.remove(); }
         var meta = box.querySelector('.sdcard__meta'), save = box.querySelector('.sdcard__save');
         function open() { openFolder(card.path, session); }
         box.querySelector('.sdcard__pics').addEventListener('click', open);
         box.querySelector('.sdcard__open').addEventListener('click', open);
         function show(l) {
+            looked();
             var pics = driveFiles(l).pics;
             box.querySelector('.sdcard__open').disabled = !pics.length;
+            if (!pics.length && card.phone) { meta.textContent = 'No photos in this folder. Tap Other folder and choose DCIM on the card.'; return; }
             if (!pics.length) { meta.textContent = 'No photos on it.'; save.disabled = true; save._state = null; return; }
             var first = whenOf(pics[pics.length - 1], l), last = whenOf(pics[0], l), days = dayLabel(first, true) === dayLabel(last, true) ? dayLabel(last, true) : dayLabel(first, true) + ' to ' + dayLabel(last, true);
             var line = tally(pics) + ' · ' + days;
             meta.textContent = line;
             var spots = box.querySelectorAll('.sdcard__pics span');
             pics.slice(0, 3).forEach(function (f, i) { picture(f, function (u) { img(spots[i], u); }).catch(function () {}); });
+            if (card.phone) return;
             var all = everyFile(pics);
             save._state = function () {
                 var up = state.backup;
@@ -2596,7 +2763,7 @@
             if (was) show(had);
             var l = await loadGallery(card.path, function (n) { if (!was) meta.textContent = 'Looking at what is on it: ' + n; });
             if (JSON.stringify(l) !== was) show(l);
-        })().catch(function (e) { meta.textContent = e.message; });
+        })().catch(function (e) { looked(); meta.textContent = e.message; });
         return box;
     }
 
@@ -2716,6 +2883,7 @@
             not_found: ['The drive did not answer', 'Turn the drive on, then join its Wi-Fi in your phone’s settings. If the phone says that Wi-Fi has no internet, choose to stay connected. If the drive joined your home Wi-Fi instead, put its address in Drive settings.'],
             sharing_off: ['The drive is on, but not sharing its files', 'Restart the drive and try again. If it still says this, copy the log below and send it over.'],
             refused: ['The drive wants a password', 'Put the name and password you set on the drive in Drive settings, then try again.'],
+            card: ['The memory card is not connected', 'Push the card reader in firmly, wait a few seconds, then try again.'],
             lost: ['Lost the drive', 'Check the phone is still on the drive’s Wi-Fi, then try again.']
         }[e.code] || ['Could not open the drive', e.message];
         var card = el('<div class="card"><div class="card__title">' + esc(help[0]) + '</div><p class="hint" style="margin-top:0;">' + esc(help[1]) + '</p><button class="btn btn--dark">Try again</button></div>');
@@ -2783,7 +2951,7 @@
     }
 
     /** A card and its backups open as one gallery, whatever folders the camera used. */
-    function isGallery(path) { return path === BACKUP || drive.cards.some(function (c) { return c.path === path; }); }
+    function isGallery(path) { return path === BACKUP || path === TwellerWD.PHONE || drive.cards.some(function (c) { return c.path === path; }); }
 
     /** What to show for a folder: what is in it, or everything in a gallery at once. */
     async function loadGallery(path, step) {
@@ -2809,7 +2977,7 @@
         drive.at = path + (day || '');
         view.innerHTML = '';
         var screen = el('<div class="screen dark"></div>');
-        screen.appendChild(topbar(day ? dayLabel(new Date(day + 'T12:00')) : drive.cards.some(function (c) { return c.path === path; }) ? 'SD card' : parts[parts.length - 1]));
+        screen.appendChild(topbar(day ? dayLabel(new Date(day + 'T12:00')) : path === TwellerWD.PHONE ? 'Memory card' : drive.cards.some(function (c) { return c.path === path; }) ? 'SD card' : parts[parts.length - 1]));
         var host = el('<div></div>');
         screen.appendChild(host);
         view.appendChild(screen);
@@ -2820,11 +2988,17 @@
         if (had) {
             paintDriveFolder(host, path, had, session, day);
             setTimeout(function () { window.scrollTo(0, drive.scroll[path + (day || '')] || 0); }, 0);
-        } else host.innerHTML = '<div class="wrap"><div class="card"><div class="spin"></div><p class="empty"></p></div></div>';
+        } else {
+            var look = lookCard(TwellerWD.onPhone(path) ? 'Looking at the card' : 'Opening the folder', 'A full card can take a minute.'), lw = el('<div class="wrap"></div>');
+            lw.appendChild(look);
+            host.appendChild(lw);
+        }
 
+        var known = session ? alreadyUp(session) : null, before = JSON.stringify(drive.up);
         try {
-            var now = await loadGallery(path, function (n) { var p = host.querySelector('.spin + .empty'); if (p && n) p.textContent = count(n, 'file') + ' so far'; });
-            var same = had && JSON.stringify(now) === JSON.stringify(had);
+            var now = await loadGallery(path, function (n) { if (look) look.step(n); });
+            if (known) await known;
+            var same = had && JSON.stringify(now) === JSON.stringify(had) && before === JSON.stringify(drive.up);
             // Not under someone's finger while they are choosing
             if (currentScreen() === mine && !same && !host.querySelector('.dgrid--pick')) paintDriveFolder(host, path, now, session, day);
         } catch (e) {
@@ -2835,8 +3009,8 @@
             host.appendChild(wrap);
             async function again() {
                 wrap.innerHTML = '<div class="card"><div class="spin"></div></div>';
-                try { await TwellerWD.open(); } catch (x) {
-                    if (currentScreen() === mine) { wrap.innerHTML = ''; wrap.appendChild(driveProblem(x, again)); wrap.appendChild(driveLog()); }
+                try { await TwellerWD.reopen(path); } catch (x) {
+                    if (currentScreen() === mine) { wrap.innerHTML = ''; wrap.appendChild(driveProblem(x, again)); if (x.code !== 'card') wrap.appendChild(driveLog()); }
                     return;
                 }
                 if (currentScreen() === mine) renderDriveFolder(path, session, day);
@@ -2920,7 +3094,10 @@
         if (day) pics = pics.filter(function (f) { return f.day === day; });
         // RAW photos on their own go as the large picture the camera stored in them.
         function culls(files) { return files.filter(function (f) { return TwellerWD.isJpeg(f.name) || f.kind === 'raw'; }); }
-        var usable = culls(pics);
+        var up = session && drive.up && drive.up.code === session.tracking_code ? drive.up.names : {};
+        pics.forEach(function (f) { f.up = !!up[rawStem(f.name)]; });
+        function left(files) { return culls(files).filter(function (f) { return !f.up; }); }
+        var usable = left(pics), upN = culls(pics).length - usable.length;
         host.innerHTML = '';
         var wrap = el('<div class="wrap"></div>');
         host.appendChild(wrap);
@@ -2972,9 +3149,19 @@
         if (pics.length) {
             var top = el('<div class="btn-row"></div>');
             if (usable.length) {
-                var all = el('<button class="btn btn--sm">Use ' + (usable.length === 1 ? 'the photo' : 'all ' + usable.length) + ' for culling</button>');
+                var all = el('<button class="btn btn--sm">Use ' + (usable.length === 1 ? 'the photo' : (upN ? 'the ' : 'all ') + usable.length + (upN ? ' left' : '')) + ' for culling</button>');
                 all.addEventListener('click', function () { sendFromDrive(path, usable, session); });
                 top.appendChild(all);
+            }
+            // A card often holds other days too: the client's own day first, or else the newest one
+            var one = path === TwellerWD.PHONE && !day && days.length > 1 && (session && days.filter(function (d) { return d.key === session.session_date; })[0] || (session ? null : days[oldest ? days.length - 1 : 0]));
+            var mine = one ? left(one.files) : [];
+            if (upN) wrap.appendChild(el('<p class="dup">✓ ' + (usable.length ? upN + ' of these photos ' + (upN === 1 ? 'is' : 'are') + ' already uploaded for ' + esc(session.client_name) + '.' : 'All of these are uploaded for ' + esc(session.client_name) + '.') + '</p>'));
+            if (mine.length && mine.length < usable.length) {
+                var only = el('<button class="btn dday1">Use the ' + nPhotos(mine.length) + (one.files.some(function (f) { return f.up; }) ? ' left' : '') + ' of ' + esc(dayLabel(one.at, true)) + '</button>');
+                only.addEventListener('click', function () { sendFromDrive(path, mine, session); });
+                wrap.appendChild(only);
+                all.classList.add('btn--ghost');
             }
             var pick = el('<button class="btn btn--ghost btn--sm">Select</button>');
             pick.addEventListener('click', function () { setPicking(!picking); });
@@ -3001,6 +3188,7 @@
                     '<button class="gal-thumb dtile" aria-label="' + esc(f.name + ', ' + fmtTime(f.at)) + '"><span class="dtile__pic">' + (f.kind === 'video' ? '' : ICONS.gallery) + '</span>' +
                         (f.kind === 'video' ? '<span class="dtile__play">' + ICONS.film + '</span>' : '') +
                         (f.kind === 'raw' || f.raw ? '<span class="dtile__tag">' + (f.raw ? '+ RAW' : 'RAW') + '</span>' : '') +
+                        (f.up ? '<span class="dtile__tag dtile__tag--up dtile__tag--low">Uploaded</span>' : '') +
                         '<span class="gal-thumb__check">✓</span></button>'
                 );
                 t._file = f;
@@ -3073,7 +3261,7 @@
             if (told || !wrap.isConnected) return;
             told = true;
             var c = driveProblem(e, async function () {
-                try { await TwellerWD.open(); } catch (x) { toast('The drive still does not answer.'); return; }
+                try { await TwellerWD.reopen(e.code === 'card' ? TwellerWD.PHONE : ''); } catch (x) { toast(e.code === 'card' ? 'The card is still not there.' : 'The drive still does not answer.'); return; }
                 c.remove();
                 fillThumbs(grid, wrap);
             });
@@ -3156,7 +3344,7 @@
     /** From the drive to Uploads: capture times first, then which shoot is whose. */
     function sendFromDrive(path, files, session) {
         drive.scroll[path] = window.scrollY;
-        localStorage.setItem('tb_wd_last', path);
+        if (!TwellerWD.onPhone(path)) localStorage.setItem('tb_wd_last', path);
         var groups = null;
         push(async function render() {
             var mine = currentScreen();
@@ -3167,10 +3355,11 @@
             screen.appendChild(host);
             view.appendChild(screen);
             if (groups) return renderGroups(host, groups, session);
-            var card = el('<div class="card"><div class="spin"></div><p class="empty">Reading when each photo was taken</p></div>');
+            var card = lookCard('Sorting the photos into shoots');
+            card.step(0, files.length);
             host.appendChild(card);
             try {
-                var items = await captureTimes(files, function (n) { card.querySelector('p').textContent = 'Reading when each photo was taken: ' + n + ' of ' + files.length; }, function () { return currentScreen() === mine; });
+                var items = await captureTimes(files, function (n) { card.step(n, files.length); }, function () { return currentScreen() === mine; });
                 if (currentScreen() !== mine) return;
                 groups = TwellerExif.groupByGap(items, 120);
                 renderGroups(host, groups, session);
@@ -3178,7 +3367,7 @@
                 if (currentScreen() !== mine) return;
                 host.innerHTML = '';
                 host.appendChild(driveProblem(e, async function () {
-                    try { await TwellerWD.open(); } catch (x) { toast('The drive still does not answer.'); return; }
+                    try { await TwellerWD.reopen(path); } catch (x) { toast(e.code === 'card' ? 'The card is still not there.' : 'The drive still does not answer.'); return; }
                     if (currentScreen() === mine) render();
                 }));
             }
@@ -3251,6 +3440,9 @@
         return '<div class="grp__match">⚠ Taken ' + esc(dateStr) + ' but this shoot is ' + esc(session.session_date || '?') + ' — double-check before queueing.</div>';
     }
 
+    /** On this phone, or on a card plugged into it: nothing to copy first. */
+    function isHere(i) { return !!i.file || TwellerWD.onPhone(i.wdPath); }
+
     // Each shoot found in the photos. `fixed` is the client when it is already known.
     function renderGroups(host, groups, fixed) {
         host.innerHTML = '';
@@ -3260,7 +3452,7 @@
             var n = g.items.length;
             var card = el('<div class="card grp-card"><div class="grp__head"><span class="grp__title">' + nPhotos(n) + '</span><span class="grp__time">' +
                 esc((g.start ? fmtDateShort(dayOf(g.start)) + ' · ' : '') + fmtTime(g.start) + (fmtTime(g.end) !== fmtTime(g.start) ? '–' + fmtTime(g.end) : '')) + '</span></div>' +
-                '<div class="grp__pics"></div><div class="grp__who"></div><button class="btn">' + (g.items.every(function (i) { return i.file; }) ? 'Upload ' + nPhotos(n) : 'Add to Uploads') + '</button><div class="grp__next"></div></div>');
+                '<div class="grp__pics"></div><div class="grp__who"></div><button class="btn">' + (g.items.every(isHere) ? 'Upload ' + nPhotos(n) : 'Add to Uploads') + '</button><div class="grp__next"></div></div>');
             g.raws = g.items.map(function (i) { return i.rawFile; }).filter(Boolean);
             if (g.raws.length) {
                 var too = el('<label class="grp__raws"><input type="checkbox"><span><strong>Upload the RAWs too</strong><br>' + count(g.raws.length, 'file') + ', ' + fmtGB(g.raws.reduce(function (a, f) { return a + f.size; }, 0)) + '. Or only the client’s picks, later.</span></label>');
@@ -3276,6 +3468,7 @@
                 var it = g.items[i], c = el('<span></span>');
                 pics.appendChild(c);
                 if (it.file_) picture(it.file_, function (u) { img(c, u); }).catch(function () {});
+                else if (it.raw) TwellerExif.jpegOfRaw(it.file, true).then(function (b) { img(c, URL.createObjectURL(b)); }, function () {});
                 else if (it.file) { var u = URL.createObjectURL(it.file); c.innerHTML = '<img src="' + u + '" alt="">'; c.firstChild.onload = function () { URL.revokeObjectURL(u); }; }
             });
 
@@ -3302,7 +3495,7 @@
                     catch (e) { toast('The RAWs were not added. ' + e.message, 6000); }
                 }
                 await queueProofGroup(g, btn, g.client, next);
-                if (rawsIn) next.appendChild(el('<p class="hint">' + count(rawsIn, 'RAW') + ' added to Uploads. They go straight from the drive, so upload them while the phone has both the drive and the internet.</p>'));
+                if (rawsIn) next.appendChild(el('<p class="hint">' + count(rawsIn, 'RAW') + ' added to Uploads. ' + (TwellerWD.onPhone(g.raws[0].path) ? 'They go straight from the card, so leave it in until they are uploaded.' : 'They go straight from the drive, so upload them while the phone has both the drive and the internet.') + '</p>'));
             });
             host.appendChild(card);
         });
@@ -3312,7 +3505,7 @@
         var code = session.tracking_code;
         if (taskFor(code, 'proof')) { toast('Photos of ' + session.client_name + ' are being added already. Wait for those first.', 5000); return; }
         // Photos that are on this phone already are not copied: each one is made small and goes straight up.
-        var onPhone = group.items.every(function (i) { return i.file; }), feed = null, sending = null;
+        var onPhone = group.items.every(isHere), onCard1 = group.items.some(function (i) { return TwellerWD.onPhone(i.wdPath); }), feed = null, sending = null;
         btn.disabled = true;
         next.innerHTML = '';
         if (onPhone && !state.up) {
@@ -3335,10 +3528,21 @@
 
         // The drive's Wi-Fi has no internet, so the website may be out of reach.
         // Then the check for photos it already has is made when they upload.
-        var existing = [], unchecked = false, fromDrive = group.items.some(function (i) { return i.wdPath; });
+        var existing = [], unchecked = false, fromDrive = group.items.some(function (i) { return !isHere(i); });
         if (await connectionType() === 'none') unchecked = true;
         else try { existing = await TwellerApi.proofFilenames(code); } catch (e) { unchecked = true; }
         var queued = (await qAll()).filter(function (i) { return i.code === code && (i.type || 'proof') === 'proof'; }).map(function (i) { return i.filename; });
+
+        // From the card, the next two are read while this one is made ready
+        function nameOf(it) { return it.raw ? it.name.replace(/\.[^.]+$/, '.JPG') : it.name; }
+        var ahead = {};
+        function read(n) {
+            var it = group.items[n];
+            if (!it || ahead[n] || !TwellerWD.onPhone(it.wdPath) || existing.indexOf(nameOf(it)) !== -1 || queued.indexOf(nameOf(it)) !== -1) return ahead[n];
+            ahead[n] = TwellerWD.fetchProof(it.wdPath, it.raw);
+            ahead[n].catch(function () {});
+            return ahead[n];
+        }
 
         var added = 0, skipped = 0, failed = 0, problem = null;
         for (var i = 0; i < group.items.length; i++) {
@@ -3346,19 +3550,23 @@
             step(i, 0);
 
             // A RAW on its own: the camera's large picture inside it, under the same name
-            var name = item.raw ? item.name.replace(/\.[^.]+$/, '.JPG') : item.name;
+            var name = nameOf(item);
             if (existing.indexOf(name) !== -1 || queued.indexOf(name) !== -1) { skipped++; if (feed) feed.set(feed.of - 1); continue; }
 
             var source;
             try {
-                source = item.file || await (item.raw ? TwellerWD.fetchRaw : TwellerWD.fetchFile)(item.wdPath, step.bind(null, i));
+                if (onCard1) { read(i); read(i + 1); read(i + 2); }
+                source = item.file ? (item.raw ? await TwellerExif.jpegOfRaw(item.file) : item.file) : ahead[i] ? await ahead[i] : await (item.raw ? TwellerWD.fetchRaw : TwellerWD.fetchFile)(item.wdPath, step.bind(null, i));
             } catch (e) {
+                delete ahead[i];
                 failed++;
                 problem = e;
+                if (feed) feed.set(feed.of - 1);
                 if (TwellerWD.gone(e)) { failed += group.items.length - i - 1; break; }
                 continue;
             }
 
+            delete ahead[i];
             var proof;
             try { proof = await TwellerApi.resizeForProof(source); }
             catch (e) { failed++; problem = new Error(item.name + ' could not be opened.'); if (feed) feed.set(feed.of - 1); continue; }
@@ -3407,7 +3615,7 @@
 
         if (feed && state.up && state.up.feed === feed) {
             btn.textContent = 'Uploading ' + nPhotos(added);
-            next.appendChild(el('<p class="hint">You can leave this screen. The bar below shows how far it is.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
+            next.appendChild(el('<p class="hint">' + (onCard1 && !group.withRaws ? 'You can take the card out now. ' : '') + 'You can leave this screen. The bar below shows how far it is.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
             await sending;
             var mine = (await qAll()).filter(function (i) { return keyOf(i) === code + '|proof'; });
             btn.textContent = mine.some(function (i) { return i.status !== 'done'; }) ? 'Added to Uploads' : nPhotos(added) + ' uploaded';
@@ -3418,7 +3626,7 @@
         // What happens now, for the connection the phone is on
         var way = await connectionType();
         if (way === 'none') {
-            next.appendChild(el('<p class="hint">' + (added === 1 ? 'It is' : 'They are') + (onPhone ? ' in Uploads. With no internet here, ' : ' saved on this phone, so you can leave the drive. With no internet here, ') + (added === 1 ? 'it uploads' : 'they upload') + ' when you are back on your normal Wi-Fi and open the app.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
+            next.appendChild(el('<p class="hint">' + (added === 1 ? 'It is' : 'They are') + (onPhone ? ' in Uploads' + (onCard1 ? ', so you can take the card out' : '') + '. With no internet here, ' : ' saved on this phone, so you can leave the drive. With no internet here, ') + (added === 1 ? 'it uploads' : 'they upload') + ' when you are back on your normal Wi-Fi and open the app.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
         } else if (way === 'wifi' && (fromDrive || unchecked || onPhone)) {
             next.appendChild(el('<p class="hint">Uploading now. The bar below shows how far it is, on every screen.</p>'));
             autoSend();
@@ -3451,9 +3659,14 @@
 
     /** The RAWs on the card, in its backups, in what the drive copied by itself and in the folder used last. One of each. */
     async function rawsOnDrive(day) {
-        await TwellerWD.open();
-        if (!drive.home) drive.cards = await TwellerWD.cards(await TwellerWD.list('/'));
         var noon = new Date(day + 'T12:00').getTime(), found = [], have = {};
+        if ((await TwellerWD.phoneCard()).open) {
+            await add(TwellerWD.PHONE);
+            if (found.some(function (f) { return Math.abs(f.at.getTime() - noon) < 1.5 * 86400000; })) return sorted();
+        }
+        function sorted() { return found.sort(function (a, b) { return a.at - b.at || a.name.localeCompare(b.name); }); }
+        try { await TwellerWD.open(); } catch (e) { if (found.length) return sorted(); throw e; }
+        if (!drive.home) drive.cards = await TwellerWD.cards(await TwellerWD.list('/'));
         async function add(path, deep) {
             try {
                 var l = drive.lists[path];
@@ -3470,7 +3683,7 @@
         await add('/Public/SD Card Imports', true);
         var last = localStorage.getItem('tb_wd_last');
         if (last && !onCard(last) && last.indexOf(BACKUP) !== 0) await add(last);
-        return found.sort(function (a, b) { return a.at - b.at || a.name.localeCompare(b.name); });
+        return sorted();
     }
 
     /** names: which photos. Cameras use names again, so the day counts too, give or take one. */
@@ -3512,7 +3725,8 @@
     /** One RAW, drive to storage. What went wrong is marked: e.network, or e.drive when the drive is the trouble. */
     async function sendRaw(item, up) {
         try {
-            if (!up.drive) { await TwellerWD.open(); up.drive = true; }
+            if (TwellerWD.onPhone(item.wdPath)) await TwellerWD.phoneCard();
+            else if (!up.drive) { await TwellerWD.open(); up.drive = true; }
             // The card may have been changed since: then this name can be another photo.
             var here = await TwellerWD.taken(item.wdPath).catch(function (e) { if (TwellerWD.gone(e)) throw e; return null; });
             if (!here || here.size !== item.size || rawTime(here.at) !== item.taken) {
@@ -3520,7 +3734,7 @@
                 for (var f of rawsNamed(up.raws || (up.raws = await rawsOnDrive(item.day)), [item.filename], item.day).files) {
                     if (f.size === item.size && rawTime((await TwellerWD.taken(f.path)).at) === item.taken) { other = f; break; }
                 }
-                if (!other) throw new Error('This RAW is not on the drive now. Put the card back in, then try again.');
+                if (!other) throw new Error('This RAW is not there now. Put the card back in, then try again.');
                 item.wdPath = other.path;
             }
         } catch (e) { if (e.code && e.code !== 'error') e.drive = true; throw e; }
@@ -3587,7 +3801,7 @@
         async function look() {
             bar.hidden = true;
             if (!TwellerWD.available()) { body.innerHTML = '<p class="empty">Only the installed app can open the drive.</p>'; return; }
-            body.innerHTML = '<div class="spin"></div><p class="empty">Looking for the RAWs on the drive</p>';
+            body.innerHTML = '<div class="spin"></div><p class="empty">Looking for the RAWs</p>';
             try { all = await rawsOnDrive(day); }
             catch (e) {
                 if (currentScreen() !== mine) return;
@@ -3610,11 +3824,11 @@
             body.appendChild(seg);
 
             var say = picksOnly && !info.picks.length ? esc(session.client_name) + ' has not chosen yet. Their picks show here once they have.'
-                : !set.files.length ? 'None of ' + (picksOnly ? 'the picked photos’' : 'this shoot’s') + ' RAWs are on the drive. Put the camera’s card in, or open the folder they are in under Drive, then come back.'
+                : !set.files.length ? 'None of ' + (picksOnly ? 'the picked photos’' : 'this shoot’s') + ' RAWs were found. Put the camera’s card in the drive or plug it into this phone, or open the folder they are in under Drive, then come back.'
                 : set.otherDay ? 'These were taken on ' + esc(dayLabel(set.files[0].at)) + ', not on the day of the booking. Check that they are the right photos.'
                 : set.wholeDay ? 'All RAWs of ' + esc(dayLabel(new Date(day + 'T12:00'))) + '. Tap the ones that belong to someone else to leave them out.' : '';
             if (say) body.appendChild(el('<p class="hint">' + say + '</p>'));
-            if (picksOnly && set.files.length && set.missing.length) body.appendChild(el('<p class="hint">Not on the drive: ' + esc(set.missing.slice(0, 12).join(', ')) + (set.missing.length > 12 ? ' and ' + (set.missing.length - 12) + ' more' : '') + '</p>'));
+            if (picksOnly && set.files.length && set.missing.length) body.appendChild(el('<p class="hint">Not found: ' + esc(set.missing.slice(0, 12).join(', ')) + (set.missing.length > 12 ? ' and ' + (set.missing.length - 12) + ' more' : '') + '</p>'));
             if (!set.files.length) return;
 
             var grid = el('<div class="dgrid dgrid--pick"><div class="gal-grid"></div></div>');
@@ -3670,7 +3884,7 @@
         var wait = (await qAll()).filter(function (i) { return i.type === 'raw' && i.status !== 'done' && (!code || i.code === code); }), way = await connectionType();
         if (!wait.length) { toast('These are in your photo storage already.'); return; }
         if (state.up) { toast('Added to Uploads. They go after what is uploading now.', 5000); return; }
-        if (way === 'none') { toast('Saved in Uploads. RAWs need the drive and the internet at the same time: turn on mobile data, or connect the drive to your home Wi-Fi.', 8000); return; }
+        if (way === 'none') { toast('Saved in Uploads. RAWs need the drive (or the card) and the internet at the same time: turn on mobile data, or connect the drive to your home Wi-Fi.', 8000); return; }
         await startUpload(wait, way, wait.reduce(function (a, i) { return a + i.size; }, 0));
         if (state.up) goToTab('queue');
     }
@@ -6468,7 +6682,7 @@
     }
     function openQueued(items, at) {
         if (items[at].type !== 'raw') return openViewer(items.map(function (i) { return { blob: i.blob, label: i.filename }; }), at);
-        if (!TwellerWD.isOpen()) { toast('RAWs stay on the drive. Connect it in Drive to look at this one.', 5000); return; }
+        if (!TwellerWD.canRead(items[at].wdPath)) { toast('RAWs stay on the drive or card. Connect it to look at this one.', 5000); return; }
         openViewer(items.map(function (i) { return { file: { path: i.wdPath, name: i.filename, size: i.size }, label: i.filename }; }), at, true);
     }
 
@@ -6500,7 +6714,7 @@
     /** What came from the drive or was added without internet goes by itself on Wi-Fi with internet. Never on mobile data. */
     async function autoSend() {
         if (state.up || await connectionType() !== 'wifi') return;
-        var items = (await qAll()).filter(function (i) { return i.auto && i.status === 'pending' && (i.type !== 'raw' || TwellerWD.isOpen()); });
+        var items = (await qAll()).filter(function (i) { return i.auto && i.status === 'pending' && (i.type !== 'raw' || TwellerWD.canRead(i.wdPath)); });
         if (items.length && !state.up) sendAll(items, false, true);
     }
 
@@ -6580,7 +6794,7 @@
             var raw = items.every(function (i) { return i.type === 'raw'; });
             toast((ok ? (raw ? count(ok, 'RAW') : nPhotos(ok)) + ' uploaded' + (one ? ' for ' + who : '') + '. ' : '') + (already ? already + (raw ? ' already in your photo storage. ' : ' already on the website. ') : '') +
                 (failed ? failed + ' failed. Open Uploads to try again. ' : '') +
-                (left ? left + (up.stop === 'user' ? ' left in Uploads.' : up.stop === 'mobile' ? ' waiting for Wi-Fi.' : up.stop === 'drive' ? ' waiting for the drive.' : ' waiting: no internet.') : ''), 5000);
+                (left ? left + (up.stop === 'user' ? ' left in Uploads.' : up.stop === 'mobile' ? ' waiting for Wi-Fi.' : up.stop === 'drive' ? ' waiting for the drive or card.' : ' waiting: no internet.') : ''), 5000);
         }
         if (onServer) warnOnServer(onServer);
         if (activeTabName() === 'queue' && !navStack.length) renderQueue();
@@ -7010,6 +7224,11 @@
     }
     TwellerWD.unnotify(1);
     TwellerWD.onOpened(openGo);
+    TwellerWD.onPhoneCard(function (r) {
+        forgetPhoneCard();
+        phoneCards.forEach(function (h) { if (h.isConnected) h._look(r); });
+        if (r.open) autoSend();   // RAWs waiting for the card
+    });
     TwellerWD.onNetwork(function () {
         wake();
         if (activeTabName() === 'queue' && !navStack.length && !state.up) renderQueue();

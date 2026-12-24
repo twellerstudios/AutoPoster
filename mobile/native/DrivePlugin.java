@@ -1,12 +1,16 @@
 package com.twellerstudios.bookings;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -22,12 +26,16 @@ import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -58,6 +66,8 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
     private PhoneNet net;
     private DriveClient drive;
     private DriveStream playing;
+    private CardFiles card;
+    private BroadcastReceiver cardIn;
 
     @Override
     public void load() {
@@ -65,9 +75,71 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
         net.start();
         work.execute(new Runnable() { public void run() { tidyThumbs(); } });
         drive = new DriveClient(net);
+        drive.card = card = new CardFiles(getContext().getApplicationContext());
+        listenForCards();
         File[] old = folder().listFiles();
         if (old != null) for (File f : old) f.delete();   // left over from an import that was cut short
         opened(getActivity().getIntent());
+    }
+
+    // ── A memory card plugged into the phone ─────────────────────
+
+    /** { plugged, open }: a card is in, and it may be read. */
+    @PluginMethod
+    public void card(final PluginCall call) {
+        run(call, new Job() { public JSObject run() throws Exception { return cardState(); } });
+    }
+
+    private JSObject cardState() {
+        JSObject r = new JSObject();
+        boolean open = card.open();
+        r.put("open", open);
+        r.put("plugged", open || !card.plugged().isEmpty());
+        return r;
+    }
+
+    /** Opens the card. The first time, Android asks the person for it. "other" always asks. */
+    @PluginMethod
+    public void openCard(final PluginCall call) {
+        final boolean other = call.getBoolean("other", false);
+        work.execute(new Runnable() { public void run() {
+            if (!other && card.open()) { call.resolve(cardState()); return; }
+            final Intent ask = card.picker(other);
+            getActivity().runOnUiThread(new Runnable() { public void run() {
+                try { startActivityForResult(call, ask, "cardChosen"); }
+                catch (ActivityNotFoundException e) { call.reject("This phone has no way to choose a card.", "error"); }
+            } });
+        } });
+    }
+
+    @ActivityCallback
+    private void cardChosen(final PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        final Uri u = result.getResultCode() == Activity.RESULT_OK && result.getData() != null ? result.getData().getData() : null;
+        run(call, new Job() { public JSObject run() throws Exception {
+            if (u != null) card.chosen(u);
+            JSObject r = cardState();
+            r.put("chosen", u != null);
+            return r;
+        } });
+    }
+
+    /** Tells the pages when a card goes in or comes out. */
+    private void listenForCards() {
+        cardIn = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                final boolean in = Intent.ACTION_MEDIA_MOUNTED.equals(i.getAction());
+                work.execute(new Runnable() { public void run() {
+                    if (in) card.forget();   // the new one goes before a folder that was open
+                    notifyListeners("card", cardState());
+                } });
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        for (String a : new String[] { Intent.ACTION_MEDIA_MOUNTED, Intent.ACTION_MEDIA_UNMOUNTED, Intent.ACTION_MEDIA_EJECT, Intent.ACTION_MEDIA_REMOVED, Intent.ACTION_MEDIA_BAD_REMOVAL }) f.addAction(a);
+        f.addDataScheme("file");
+        ContextCompat.registerReceiver(getContext(), cardIn, f, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     // ── Notifications ────────────────────────────────────────────
@@ -131,6 +203,7 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
 
     @Override
     protected void handleOnDestroy() {
+        try { getContext().unregisterReceiver(cardIn); } catch (IllegalArgumentException e) { /* not there */ }
         net.stop();
         notes().cancel(1);
         work.shutdownNow();
@@ -352,7 +425,9 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
         run(call, new Job() { public JSObject run() throws Exception {
             String path = call.getString("path", "");
             Bitmap b = null;
-            if (call.getBoolean("raw", false)) {
+            boolean proof = call.getBoolean("proof", false);   // for culling: large enough, and quick
+            if (proof) b = call.getBoolean("raw", false) ? insideRaw(path) : whole(path, 1600);
+            else if (call.getBoolean("raw", false)) {
                 DriveClient.Peek p = drive.peek(path, DriveClient.LARGE);
                 if (p.jpeg != null) b = upright(BitmapFactory.decodeByteArray(p.jpeg, 0, p.jpeg.length, sized(p.jpeg, 2048)), p.turn, false);
             } else b = whole(path, 2048);
@@ -364,6 +439,24 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
             r.put("file", f.getAbsolutePath());
             return r;
         } });
+    }
+
+    /** The smallest picture in a RAW that is large enough to choose from, or else its largest. */
+    private Bitmap insideRaw(String path) throws IOException {
+        int[] turn = { 1 };
+        byte[] best = null;
+        int side = 0;
+        for (PhotoPeek.Inner in : drive.inside(path, turn)) {
+            byte[] b = drive.part(path, in.at, (int) in.size);
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(b, 0, b.length, o);
+            int s = Math.max(o.outWidth, o.outHeight);
+            if (s > side) { side = s; best = b; }
+            if (side >= 1500) break;
+        }
+        if (side < 800) throw new IOException("There is no large enough picture inside this RAW.");
+        return upright(BitmapFactory.decodeByteArray(best, 0, best.length, sized(best, 1600)), turn[0], false);
     }
 
     /** The whole file, opened no larger than needed. */

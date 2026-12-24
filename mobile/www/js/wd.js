@@ -37,8 +37,28 @@ var TwellerWD = (function () {
         return r;
     }
 
-    /** The drive itself is out of reach, not just this file or folder. */
-    function gone(e) { return e.code === 'lost' || e.code === 'not_found'; }
+    /** The drive (or the card) itself is out of reach, not just this file or folder. */
+    function gone(e) { return e.code === 'lost' || e.code === 'not_found' || e.code === 'card'; }
+
+    // ── A memory card plugged into the phone ─────────────────────
+
+    // Its files have addresses under PHONE and are read with the same calls as the drive's.
+    var PHONE = '/@card', cardOpen = false;
+    function onPhone(path) { return path === PHONE || String(path || '').indexOf(PHONE + '/') === 0; }
+    function heard(r) { cardOpen = !!r.open; return r; }
+    /** { plugged, open } */
+    async function phoneCard() {
+        try { return heard(await plugin().card()); } catch (e) { return heard({ plugged: false, open: false }); }
+    }
+    /** Opens it. The first time, Android asks which folder; other = ask again. */
+    async function openPhoneCard(other) { return heard(await plugin().openCard({ other: !!other })); }
+    function onPhoneCard(fn) { if (plugin() && plugin().addListener) plugin().addListener('card', function (r) { fn(heard(r)); }); }
+    /** Back to where this address is: the card, or the drive. */
+    async function reopen(path) {
+        if (!onPhone(path)) return open();
+        if (!(await phoneCard()).open) throw Object.assign(new Error('The memory card is not connected to the phone.'), { code: 'card' });
+    }
+    function canRead(path) { return onPhone(path) ? cardOpen : fresh; }
 
     /** { dirs: [{name, modified}], files: [{name, path, size, modified}] }, newest folder first. */
     async function list(path) {
@@ -70,6 +90,8 @@ var TwellerWD = (function () {
     }
     /** The large picture a camera stores inside a RAW. */
     async function fetchRaw(path) { return blobOf((await plugin().view({ path: path, raw: true })).file); }
+    /** A photo from the card as it is needed for culling: large enough to choose from, and quick. */
+    async function fetchProof(path, raw) { return blobOf((await plugin().view({ path: path, raw: !!raw, proof: true })).file); }
     async function blobOf(file) {
         try {
             var res = await fetch(window.Capacitor.convertFileSrc(file));
@@ -223,6 +245,7 @@ var TwellerWD = (function () {
     return {
         available: function () { return !!plugin(); },
         gone: gone,
+        PHONE: PHONE, onPhone: onPhone, phoneCard: phoneCard, openPhoneCard: openPhoneCard, onPhoneCard: onPhoneCard, reopen: reopen, canRead: canRead, fetchProof: fetchProof,
         isOpen: function () { return fresh; },
         settings: settings, saveSettings: saveSettings, open: open, list: list, join: join,
         fetchHead: fetchHead, fetchFile: fetchFile, fetchRaw: fetchRaw, diagnose: diagnose,

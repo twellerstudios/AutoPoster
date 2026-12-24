@@ -89,6 +89,10 @@ orders.
   drive and the internet together: mobile data, or the drive on the home Wi-Fi.
   In Lightroom, **Library > Plug-in Extras > Get RAW Files** brings them to the
   computer and imports them.
+- **The camera's card in the phone (USB/OTG reader)** — shows at the top of
+  Upload for Culling and Drive. Android asks once per card: "Use this folder",
+  "Allow" (`native/CardFiles.java`). RAW and JPG both work, nothing is copied to
+  the phone first, and RAWs can go up from it too.
 - **No internet** — the client list and the shoots from two weeks back to a month
   ahead are kept on the phone whenever the app has internet.
 

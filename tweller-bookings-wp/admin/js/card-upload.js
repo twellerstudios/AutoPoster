@@ -237,10 +237,14 @@
         return found;
     }
 
-    async function walk(dir, found, path) {
+    async function walk(dir, found, path, seen) {
+        seen = seen || { n: 0 };
         path = (path || '') + '/' + dir.name;
         var subs = [], files = [];
-        for await (var h of dir.values()) (h.kind === 'directory' ? subs : files).push(h);
+        for await (var h of dir.values()) {
+            (h.kind === 'directory' ? subs : files).push(h);
+            if (h.kind !== 'directory' && ++seen.n % 10 === 0) looking('Finding the photos', seen.n);
+        }
         var dcim = subs.filter(function (h) { return h.name.toUpperCase() === 'DCIM'; });
         if (dcim.length) { subs = dcim; files = []; }
         files.forEach(function (h) {
@@ -248,7 +252,7 @@
             if (JPG.test(h.name)) found.jpgs.push({ h: h, dir: path });
             else if (RAW.test(h.name)) found.raws.push({ h: h, dir: path });
         });
-        for (var i = 0; i < subs.length; i++) if (!SKIP.test(subs[i].name)) await walk(subs[i], found, path);
+        for (var i = 0; i < subs.length; i++) if (!SKIP.test(subs[i].name)) await walk(subs[i], found, path, seen);
         return found;
     }
 
@@ -267,20 +271,42 @@
         return found;
     }
 
+    /** What is happening with the card. Without `of` the bar only moves; with it, it fills. No words: done. */
+    var lookFrom = 0;
+    function looking(what, n, of, left) {
+        $('tw-look').hidden = !what;
+        $('tw-pick').classList.toggle('is-looking', !!what);
+        if (!what) { $('tw-look-pics').innerHTML = ''; return; }
+        if ($('tw-look-what').textContent !== what) { $('tw-look-what').textContent = what; lookFrom = Date.now(); }
+        $('tw-look-n').textContent = of ? n + ' of ' + of : n ? n + ' so far' : '';
+        $('tw-look-bar').classList.toggle('is-moving', !of);
+        $('tw-look-bar').firstElementChild.style.width = of ? Math.round(100 * n / of) + '%' : '';
+        if (of) {
+            var gone = (Date.now() - lookFrom) / 1000, rest = n ? Math.round(gone / n * (of - n)) : 0;
+            left = gone < 3 ? 'Keep the card in for now.' : rest > 90 ? 'About ' + Math.round(rest / 60) + ' minutes left' : rest > 5 ? 'About ' + Math.ceil(rest / 5) * 5 + ' seconds left' : 'Almost done';
+        }
+        $('tw-look-left').textContent = left || 'Keep the card in. A full card can take a minute.';
+    }
+
     var reading = false;
     async function load(getFound) {
         if (reading) return;
         reading = true;
         $('tw-choose').disabled = true;
-        pickText('Looking at the card', 'Keep it in for now.');
+        looking('Finding the photos', 0);
         try {
-            var found = pair(await getFound()), photos = [], bad = 0, seen = {}, done = 0, list = found.jpgs.concat(found.only);
+            var found = pair(await getFound()), photos = [], bad = 0, seen = {}, done = 0, list = found.jpgs.concat(found.only), drawn = 0;
+            if (list.length) looking('Reading the photos', 0, list.length);
             await each(list, 6, async function (x0) {
                 try {
                     var h = x0.h, file = h.getFile ? await h.getFile() : h, raw = RAW.test(h.name), x;
                     if (raw) {
-                        x = readRaw(await file.slice(0, 262144).arrayBuffer());
-                        if (x.pics.length && x.pics[0].size < 2e6) x.thumb = new Blob([await file.slice(x.pics[0].at, x.pics[0].at + x.pics[0].size).arrayBuffer()], { type: 'image/jpeg' });
+                        var start = await file.slice(0, 262144).arrayBuffer();
+                        x = readRaw(start);
+                        if (x.pics.length && x.pics[0].size < 2e6) {
+                            var p0 = x.pics[0], end = p0.at + p0.size;   // most often it came with the start of the file
+                            x.thumb = new Blob([end <= start.byteLength ? start.slice(p0.at, end) : await file.slice(p0.at, end).arrayBuffer()], { type: 'image/jpeg' });
+                        }
                     } else x = readExif(await file.slice(0, 131072).arrayBuffer());
                     if (!x) throw new Error('not a JPG');
                     var date = x.date || new Date(file.lastModified);
@@ -291,7 +317,16 @@
                         photos.push({ file: file, name: raw ? name.replace(/\.[^.]*$/, '.JPG') : name, shown: name, pics: raw ? x.pics : null, date: date, key: key, turn: x.turn, thumb: x.thumb ? URL.createObjectURL(x.thumb) : '', on: true });
                     }
                 } catch (e) { bad++; }
-                if (++done % 25 === 0) pickText('Looking at the card', done + ' of ' + many(list.length, 'photo'));
+                done++;
+                if (Date.now() - drawn < 150 && done < list.length) return;
+                drawn = Date.now();
+                looking('Reading the photos', done, list.length);
+                var pic = photos[photos.length - 1], row = $('tw-look-pics');
+                if (pic && pic.thumb && row.dataset.at !== pic.key) {
+                    row.dataset.at = pic.key;
+                    row.insertAdjacentHTML('afterbegin', '<img alt="" src="' + pic.thumb + '">');
+                    if (row.children.length > 7) row.lastElementChild.remove();
+                }
             });
             if (!photos.length) {
                 if (bad) pickText('The photos could not be read', 'Take the card out, put it back and choose it again.');
@@ -300,6 +335,7 @@
             }
             groups.forEach(function (g) { g.items.forEach(function (p) { if (p.thumb) URL.revokeObjectURL(p.thumb); }); });
             photos.sort(function (a, b) { return a.key < b.key ? -1 : 1; });
+            looking('Matching them with your bookings', 0, 0, 'Almost done');
             await getSessions();
             has = {};
             groups = split(photos);
@@ -307,14 +343,16 @@
             var newest = groups[groups.length - 1];
             if (only && session(only) && !newest.code) newest.code = only;
             older = false;
-            pickText('Another card?', summary(found) + (bad ? ' ' + many(bad, 'file') + ' could not be read.' : ''), true);
             await Promise.all(groups.filter(function (g) { return g.code; }).map(function (g) { return check(g); }));
+            looking('');
+            pickText('Another card?', summary(found) + (bad ? ' ' + many(bad, 'file') + ' could not be read.' : ''), true);
             drawShoots();
             $('tw-shoots').scrollIntoView({ block: 'start', behavior: 'smooth' });
         } catch (e) {
             pickText('The card could not be read', 'Take it out, put it back and choose it again.');
         } finally {
             reading = false;
+            looking('');
             $('tw-choose').disabled = false;
         }
     }
@@ -839,18 +877,27 @@
 
     // ── Choosing the card ────────────────────────────────────────
 
+    // This way the browser itself goes through the card first, and says nothing until it is done
+    function byList() {
+        $('tw-folder').click();
+        looking('Waiting for the card', 0, 0, 'Your browser is going through the card. A full card can take a minute.');
+        $('tw-look').scrollIntoView({ block: 'nearest' });
+    }
+    $('tw-folder').addEventListener('cancel', function () { if (!reading) looking(''); });
+
     $('tw-choose').addEventListener('click', async function () {
-        if (!window.showDirectoryPicker) return $('tw-folder').click();
+        if (!window.showDirectoryPicker) return byList();
         var dir;
         try { dir = await window.showDirectoryPicker({ id: 'tweller-card', mode: 'read' }); }
-        catch (e) { if (e.name !== 'AbortError') $('tw-folder').click(); return; }
+        catch (e) { if (e.name !== 'AbortError') byList(); return; }
         load(function () { return walk(dir, { jpgs: [], raws: [] }); });
     });
-    $('tw-choose-other').addEventListener('click', function () { $('tw-folder').click(); });
+    $('tw-choose-other').addEventListener('click', byList);
     $('tw-folder').addEventListener('change', function () {
         var files = [].slice.call(this.files);
         this.value = '';
         if (files.length) load(async function () { return sift(files); });
+        else if (!reading) looking('');
     });
     var pick = $('tw-pick');
     ['dragover', 'dragleave', 'drop'].forEach(function (t) { pick.addEventListener(t, function (e) { e.preventDefault(); pick.classList.toggle('is-over', t === 'dragover'); }); });

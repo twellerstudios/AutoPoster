@@ -30,7 +30,7 @@ class TwellerFlow2_Storage {
     const OPT_STATUS  = 'tweller_flow_2_storage_status'; // mover progress and last error
     const OPT_FAILS   = 'tweller_flow_2_storage_fails';  // photo id (or p + culling photo id) → failed attempts
     const DB_OPT      = 'tweller_flow_2_storage_db';
-    const DB_VERSION  = '2';
+    const DB_VERSION  = '3';
     const CRON        = 'tweller_storage_move';
     const LOCK        = 'tf2_storage_lock';
     const OPT_PAUSED  = 'tweller_flow_2_storage_paused'; // when moving was paused (0 = not paused)
@@ -894,6 +894,7 @@ class TwellerFlow2_Storage {
         if ( get_option( self::DB_OPT ) === self::DB_VERSION ) return;
         TwellerFlow2_Gallery::create_table();   // adds storage, remote_key, file_size, crc32
         TwellerFlow2_Culling::create_tables();  // the same for culling photos
+        TwellerFlow2_Culling::clear_stray_copies();
         update_option( self::DB_OPT, self::DB_VERSION );
     }
 

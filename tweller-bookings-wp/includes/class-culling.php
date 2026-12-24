@@ -1085,6 +1085,39 @@ class TwellerFlow2_Culling {
         return ! empty( $push['ok'] ) ? 'bucket' : 'server';
     }
 
+    /**
+     * Up to 3.93.0 a photo named DSC0100.JPG left a second copy, DSC0100.jpg,
+     * on the server that no record points to. Removes those copies only: never
+     * a file that is, or could be, a photo in its own right. Returns how many.
+     */
+    public static function clear_stray_copies() {
+        global $wpdb;
+        $sets = array();
+        foreach ( (array) $wpdb->get_results( "SELECT session_code, filename, storage FROM {$wpdb->prefix}" . self::TABLE_PROOFS ) as $p ) {
+            $sets[ $p->session_code ][ $p->filename ] = $p->storage;
+        }
+        $gone = 0;
+        foreach ( $sets as $code => $rows ) {
+            $twins = array();
+            foreach ( $rows as $name => $storage ) {
+                $name = (string) $name;
+                $ext  = pathinfo( $name, PATHINFO_EXTENSION );
+                $twin = substr( $name, 0, strlen( $name ) - strlen( $ext ) ) . strtolower( $ext );
+                if ( $code !== '' && $twin !== $name && ! isset( $rows[ $twin ] ) ) $twins[ $twin ] = array( $name, $storage );
+            }
+            if ( ! $twins ) continue;
+            foreach ( array( '', '/thumbs' ) as $sub ) {
+                $dir  = self::get_proof_dir( $code ) . $sub;
+                $have = array_flip( is_dir( $dir ) ? (array) scandir( $dir ) : array() );
+                foreach ( $twins as $twin => $of ) {
+                    // The photo itself has to be safe: in the bucket, or here under its own name.
+                    if ( isset( $have[ $twin ] ) && ( $of[1] === 's3' || isset( $have[ $of[0] ] ) ) && @unlink( $dir . '/' . $twin ) ) $gone++;
+                }
+            }
+        }
+        return $gone;
+    }
+
     /** Full-size and small addresses for a proof row, wherever it is stored. */
     public static function proof_urls( $session_code, $proof ) {
         if ( TwellerFlow2_Gallery::in_bucket( $proof ) ) {
@@ -1165,7 +1198,7 @@ class TwellerFlow2_Culling {
                 }
             }
             $editor->set_quality( self::PROOF_QUALITY );
-            $saved = $editor->save( $path );
+            $saved = TwellerFlow2_Gallery::save_as( $editor, $path );
             if ( is_wp_error( $saved ) ) {
                 error_log( '[Tweller Bookings] Proof resize/save failed for ' . $path . ': ' . $saved->get_error_message() );
             }
@@ -1237,7 +1270,7 @@ class TwellerFlow2_Culling {
             }
         }
         $editor->set_quality( 75 );
-        $saved = $editor->save( $dest );
+        $saved = TwellerFlow2_Gallery::save_as( $editor, $dest );
 
         // save() can fail without throwing (bad path, engine quirk with a
         // given source, disk issue) and this went unchecked — the proof

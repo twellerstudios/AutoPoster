@@ -110,6 +110,41 @@ $m = TwellerFlow2_Storage::move_batch( 5 );
 ok( $m['moved'] === 1, 'a stuck gallery photo does not hold back a culling photo of the same number', $m );
 delete_option( TwellerFlow2_Storage::OPT_FAILS );
 
+// Cameras name photos .JPG in capitals; WordPress saves them as .jpg
+function files_in( $code ) { $d = TwellerFlow2_Culling::get_proof_dir( $code ); $o = array(); foreach ( array( $d, "$d/thumbs" ) as $x ) foreach ( (array) @scandir( $x ) as $n ) if ( is_file( "$x/$n" ) ) $o[] = substr( "$x/$n", strlen( $d ) + 1 ); sort( $o ); return $o; }
+$big = tempnam( sys_get_temp_dir(), 'big' ); $im = imagecreatetruecolor( 2400, 1600 );
+for ( $i = 0; $i < 4000; $i++ ) imagefilledellipse( $im, mt_rand( 0, 2400 ), mt_rand( 0, 1600 ), 60, 60, mt_rand( 0, 0xFFFFFF ) );
+imagejpeg( $im, $big, 95 );
+$before = files_in( $code );
+$c1 = up( "/culling/$code/upload", $big, 'DSC0100.JPG' );
+ok( ( $c1['stored'] ?? '' ) === 'bucket' && ( $c1['filename'] ?? '' ) === 'DSC0100.JPG' && files_in( $code ) === $before, 'a .JPG photo leaves no copy on the server', array( $c1, array_diff( files_in( $code ), $before ) ) );
+$u  = TwellerFlow2_Culling::proof_urls( $code, $row( $c1['proof_id'] ) );
+$w  = function ( $url ) { $i = getimagesizefromstring( wp_remote_retrieve_body( wp_remote_get( $url ) ) ); return $i ? $i[0] : 0; };
+ok( $w( $u['url'] ) === 1600 && $w( $u['thumb_url'] ) === 600, 'a .JPG photo is made smaller like any other', array( $w( $u['url'] ), $w( $u['thumb_url'] ) ) );
+conf( array( 'enabled' => false ) );
+$c2 = up( "/culling/$code/upload", $big, 'DSC0101.JPG' );
+ok( array_values( array_diff( files_in( $code ), $before ) ) === array( 'DSC0101.JPG', 'thumbs/DSC0101.JPG' ), 'storage off: one photo and one small copy, under the right name', array_diff( files_in( $code ), $before ) );
+
+// Copies left by 3.93.0 and before
+$c3 = up( "/culling/$code/upload", $a, 'KEEP.jpg' );
+conf( array() );
+$dir = TwellerFlow2_Culling::get_proof_dir( $code );
+foreach ( array( 'DSC0100.jpg', 'thumbs/DSC0100.jpg', 'DSC0101.jpg', 'thumbs/DSC0101.jpg', 'unknown.jpg' ) as $n ) copy( $a, "$dir/$n" );
+$wpdb->insert( $PT, array( 'session_id' => $sid, 'session_code' => $code, 'filename' => 'ONLY.JPG', 'storage' => 'local' ) ); $only = $wpdb->insert_id; copy( $a, "$dir/ONLY.jpg" );
+$wpdb->insert( $PT, array( 'session_id' => $sid, 'session_code' => $code, 'filename' => 'KEEP.JPG', 'storage' => 's3' ) ); $twin = $wpdb->insert_id;
+$had = files_in( $code );
+update_option( TwellerFlow2_Storage::DB_OPT, '2' ); TwellerFlow2_Storage::maybe_upgrade();
+$lost = array_values( array_diff( $had, files_in( $code ) ) );
+ok( $lost === array( 'DSC0100.jpg', 'DSC0101.jpg', 'thumbs/DSC0100.jpg', 'thumbs/DSC0101.jpg' ), 'the update clears old stray copies, and nothing else', $lost );
+ok( TwellerFlow2_Culling::clear_stray_copies() === 0, 'a second run finds nothing' );
+$wpdb->query( "DELETE FROM $PT WHERE id IN ( " . (int) $only . ',' . (int) $twin . ' )' );
+foreach ( array( 'unknown.jpg', 'ONLY.jpg' ) as $n ) unlink( "$dir/$n" );
+$c4 = TwellerFlow2_Gallery::get_gallery_dir( $code ); wp_mkdir_p( "$c4/thumbs" ); copy( $big, "$c4/G.JPG" );
+TwellerFlow2_Gallery::create_thumbnail( "$c4/G.JPG", "$c4/thumbs/G.JPG", 800 );
+ok( array_values( array_diff( scandir( "$c4/thumbs" ), array( '.', '..' ) ) ) === array( 'G.JPG' ), 'a finished gallery’s small copy keeps its name too', scandir( "$c4/thumbs" ) );
+unlink( "$c4/thumbs/G.JPG" ); unlink( "$c4/G.JPG" ); unlink( $big );
+foreach ( array( $c2, $c3 ) as $x ) TwellerFlow2_Storage::push_proof( $row( $x['proof_id'] ) );
+
 // Deleted while being sent
 conf( array( 'enabled' => false ) );
 $g = up( "/culling/$code/upload", $b, 'GONE.jpg' ); conf( array() );

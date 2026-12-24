@@ -72,6 +72,42 @@ function patchVersion() {
 }
 patchVersion();
 
+// ── The My Passport drive (native/*.java) ────────────────────────────
+// android/ is generated, so the app's own Java lives in native/ and is put in
+// place here, registered in MainActivity, with the library it uses.
+const JAVA = path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'com', 'twellerstudios', 'bookings');
+const JCIFS = "implementation 'eu.agno3.jcifs:jcifs-ng:2.1.9'";
+function patchDrive() {
+    if (!fs.existsSync(GRADLE)) return;
+    const native = path.join(__dirname, '..', 'native');
+    for (const f of fs.readdirSync(native)) fs.copyFileSync(path.join(native, f), path.join(JAVA, f));
+    fs.writeFileSync(path.join(JAVA, 'MainActivity.java'), `package com.twellerstudios.bookings;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DrivePlugin.class);
+        super.onCreate(savedInstanceState);
+    }
+}
+`);
+    let g = fs.readFileSync(GRADLE, 'utf8');
+    if (!g.includes(JCIFS)) {
+        g = g.replace(/\ndependencies \{\n/, '\ndependencies {\n    ' + JCIFS + '\n');
+        g = g.replace(/\nandroid \{\n/, `
+android {
+    packagingOptions { resources { excludes += ['META-INF/versions/**', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] } }
+`);
+        if (!g.includes(JCIFS) || !g.includes('packagingOptions')) { console.error('[patch-android] could not add the drive library.'); process.exit(1); }
+        fs.writeFileSync(GRADLE, g, 'utf8');
+    }
+    console.log('[patch-android] My Passport drive -> plugin registered');
+}
+patchDrive();
+
 if (!fs.existsSync(MANIFEST)) {
     console.log('[patch-android] No AndroidManifest.xml yet — run "npm run android:init" first.');
     process.exit(0);

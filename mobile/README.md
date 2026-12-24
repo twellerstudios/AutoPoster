@@ -23,7 +23,8 @@ orders.
 - **Upload for Culling** — watermarked selection proofs. Photos are resized
   on the phone (2048px, same as the Lightroom export), grouped by capture-time
   gaps, matched against the shoot date, and the server adds the watermark.
-  Sources: this phone's gallery, or the WD My Passport Wireless Pro.
+  Sources: this phone's gallery, or a WD My Passport Wireless Pro (JPEGs only;
+  RAW files are left alone).
 - **Upload to Gallery** — the finished photos. Files upload **exactly as
   exported — zero compression** (export from Lightroom Mobile at full quality
   first). Picked photos are queued instantly, so nothing is lost if you leave
@@ -79,7 +80,7 @@ npm start          # opens http://localhost:8100
 
 Enter your website URL + the automation API key (same one the Lightroom plugin
 uses) under **Settings**. Browser builds can do everything except talk to the WD
-box (browsers block cross-origin LAN reads) — use "Pick from this phone" there.
+box (that needs the installed app) — use "Pick from this phone" there.
 
 ## Build the Android app (APK)
 
@@ -95,8 +96,19 @@ npm run android:open    # opens Android Studio; Build > Build APK
 npm run android:run
 ```
 
-The installed app uses Capacitor's native HTTP, so it can browse the WD drive at
-`http://192.168.60.1` while the phone is on the WD's (internet-less) Wi-Fi.
+### The My Passport drive
+
+The drive's web address (`http://192.168.60.1`) refuses its file list without a
+sign-in, so the app reads the drive over file sharing (SMB), as a computer does.
+The code is in `native/`: `DriveClient.java` talks to the drive and
+`DrivePlugin.java` connects it to the app. `scripts/patch-android.js` copies both
+into `android/` on every build. Mobile data can stay on: only the drive's own
+traffic is sent over its internet-less Wi-Fi.
+
+**Drive settings and check** runs every check and shows a log with one button to
+copy all of it. The log never contains the drive's password.
+
+`tests/drive-test.sh` runs the drive code on a computer against any SMB server.
 
 ## Moving to a new phone
 
@@ -120,7 +132,7 @@ galleries and orders are all on the website), so a new phone just needs:
 
 1. **Before leaving Wi-Fi**: open the app once — sessions and the dashboard cache.
 2. At the shoot's end: open the client → **Upload for Culling** → pick from the
-   phone or scan the WD. Photos group by capture time and check against the
+   phone, or join the drive's Wi-Fi and tap **Open My Passport drive**. Photos group by capture time and check against the
    shoot date.
 3. **Uploads** shows exactly how many MB the upload needs. Send it, then tap
    **Notify client** — they get the "choose your photos" email while you pack up.

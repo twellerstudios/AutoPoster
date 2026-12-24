@@ -963,7 +963,20 @@ class TwellerFlow2_Gallery {
         }
 
         $editor->set_quality( 82 );
-        $editor->save( $dest );
+        self::save_as( $editor, $dest );
+    }
+
+    /**
+     * Save under exactly the name asked for. WordPress writes DSC0100.JPG as
+     * DSC0100.jpg, which left the file we asked for untouched and a second
+     * copy beside it that nothing knew about.
+     */
+    public static function save_as( $editor, $path ) {
+        $saved = $editor->save( $path );
+        if ( is_wp_error( $saved ) || empty( $saved['path'] ) || $saved['path'] === $path ) return $saved;
+        if ( ! @rename( $saved['path'], $path ) ) return new WP_Error( 'save_name', 'Could not rename ' . basename( $saved['path'] ) );
+        clearstatcache();
+        return array_merge( $saved, array( 'path' => $path, 'file' => basename( $path ) ) );
     }
 
     // ── Password / Token ──────────────────────────────

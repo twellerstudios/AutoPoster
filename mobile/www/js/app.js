@@ -1944,15 +1944,21 @@
             '<div class="card"><div class="card__title">Add proofs</div>' +
                 '<p class="hint" style="margin-top:0;">Photos are resized on this phone, then the website compresses further and adds the Tweller watermark. Grouped by capture time so a card with several shoots on it sorts itself out.</p>' +
                 '<button class="btn btn--dark" id="btn-phone">' + ICONS.gallery + ' Pick from this phone</button>' +
-                '<button class="btn btn--ghost" id="btn-wd">Scan WD Wireless Pro (192.168.60.1)</button>' +
+                '<button class="btn btn--ghost" id="btn-wd">Open My Passport drive</button>' +
                 '<input type="file" id="file-input" accept="image/jpeg,image/jpg" multiple style="display:none;">' +
-                '<div class="field" style="margin-top:14px; margin-bottom:0;"><label>Or jump to a WD folder path</label>' +
-                    '<div style="display:flex; gap:8px;">' +
-                        '<input type="text" id="wd-path-input" placeholder="/DCIM/100MSDCF" style="flex:1;">' +
-                        '<button class="btn btn--ghost btn--sm" id="wd-path-go" style="margin-top:0; flex-shrink:0;">Go</button>' +
+                '<button class="wd-more" id="wd-more" aria-expanded="false">Drive settings and check</button>' +
+                '<div id="wd-settings" hidden>' +
+                    '<div class="field"><label>Drive address</label><input type="text" id="wd-host" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="Leave empty to find it (192.168.60.1)"></div>' +
+                    '<div class="field"><label>Name</label><input type="text" id="wd-user" autocapitalize="off" autocomplete="off" placeholder="Only if you set a password on the drive"></div>' +
+                    '<div class="field"><label>Password</label><input type="password" id="wd-pass" autocomplete="off"></div>' +
+                    '<div class="field" style="margin-bottom:0;"><label>Go straight to a folder</label>' +
+                        '<div style="display:flex; gap:8px;">' +
+                            '<input type="text" id="wd-path-input" autocapitalize="off" placeholder="/Public/DCIM/100MSDCF" style="flex:1;">' +
+                            '<button class="btn btn--ghost btn--sm" id="wd-path-go" style="margin-top:0; flex-shrink:0; width:auto;">Go</button>' +
+                        '</div>' +
                     '</div>' +
+                    '<button class="btn btn--ghost btn--sm" id="btn-wd-diag" style="margin-top:12px;">Check the drive and get a log</button>' +
                 '</div>' +
-                '<button class="btn btn--ghost btn--sm" id="btn-wd-diag" style="margin-top:10px;">Diagnose WD connection</button>' +
             '</div>'
         );
         wrap.appendChild(card);
@@ -1973,115 +1979,167 @@
             renderGroups(host, TwellerExif.groupByGap(items, 120), s);
         });
 
-        card.querySelector('#btn-wd').addEventListener('click', async function () {
-            var btn = this;
-            btn.disabled = true;
-            btn.textContent = 'Looking for the WD box...';
-            var found = await TwellerWD.detect();
-            btn.disabled = false;
-            btn.textContent = 'Scan WD Wireless Pro (192.168.60.1)';
-            if (!found) {
-                toast('WD not reachable. Join the WD’s Wi-Fi first. (Browser builds can’t reach it — use the installed app.)', 5000);
-                return;
-            }
-            try {
-                await renderWdBrowser(host, '/', s);
-            } catch (e) {
-                toast('Could not list WD files: ' + e.message, 5000);
-            }
+        var saved = TwellerWD.settings();
+        ['host', 'user', 'pass'].forEach(function (k) {
+            var input = card.querySelector('#wd-' + k);
+            input.value = saved[k];
+            input.addEventListener('change', function () {
+                saved[k] = input.value;
+                TwellerWD.saveSettings(saved);
+                saved = TwellerWD.settings();
+                input.value = saved[k];
+            });
+        });
+        card.querySelector('#wd-more').addEventListener('click', function () {
+            var box = card.querySelector('#wd-settings');
+            box.hidden = !box.hidden;
+            this.setAttribute('aria-expanded', String(!box.hidden));
         });
 
-        card.querySelector('#wd-path-go').addEventListener('click', async function () {
+        function go(btn, label, path) {
+            if (!TwellerWD.available()) return toast('Only the installed app can open the drive.', 5000);
+            btn.disabled = true;
+            btn.textContent = 'Opening...';
+            openDrive(host, s, path).then(function () { btn.disabled = false; btn.textContent = label; });
+        }
+        card.querySelector('#btn-wd').addEventListener('click', function () { go(this, 'Open My Passport drive', '/'); });
+        card.querySelector('#wd-path-go').addEventListener('click', function () {
             var p = card.querySelector('#wd-path-input').value.trim();
-            if (!p) return;
-            if (p.charAt(0) !== '/') p = '/' + p;
-            try {
-                await renderWdBrowser(host, p, s);
-            } catch (e) {
-                toast('Could not open that path: ' + e.message, 5000);
-            }
+            if (p) go(this, 'Go', '/' + p.replace(/\\/g, '/').replace(/^\/+/, ''));
         });
-
         card.querySelector('#btn-wd-diag').addEventListener('click', async function () {
+            if (!TwellerWD.available()) return toast('Only the installed app can check the drive.', 5000);
             var btn = this;
             btn.disabled = true;
-            btn.textContent = 'Probing WD endpoints...';
-            var results = await TwellerWD.diagnose();
+            btn.textContent = 'Checking, up to a minute...';
+            host.innerHTML = '';
+            host.appendChild(driveLog());
+            host.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            await host.firstChild._ready;
             btn.disabled = false;
-            btn.textContent = 'Diagnose WD connection';
-            renderWdDiagnostics(host, results);
+            btn.textContent = 'Check the drive and get a log';
         });
 
         view.appendChild(screen);
     }
 
-    function renderWdDiagnostics(host, results) {
+    // ── My Passport drive ───────────────────────────────────────────
+
+    async function openDrive(host, session, path) {
+        host.innerHTML = '<div class="card"><div class="spin"></div></div>';
+        try {
+            await TwellerWD.open();
+        } catch (e) {
+            if (host.isConnected) driveProblem(host, session, path, e);
+            return;
+        }
+        if (host.isConnected) await renderWdBrowser(host, path, session);
+    }
+
+    // What went wrong in plain words, what to do, and the log ready to copy.
+    function driveProblem(host, session, path, e) {
+        var help = {
+            not_found: ['The drive did not answer', 'Turn the drive on, then join its Wi-Fi in your phone’s settings. If the phone says that Wi-Fi has no internet, choose to stay connected. If the drive joined your home Wi-Fi instead, put its address in Drive settings.'],
+            sharing_off: ['The drive is on, but not sharing its files', 'Restart the drive and try again. If it still says this, copy the log below and send it over.'],
+            refused: ['The drive wants a password', 'Put the name and password you set on the drive in Drive settings, then try again.'],
+            lost: ['Lost the drive', 'Check the phone is still on the drive’s Wi-Fi, then try again.']
+        }[e.code] || ['Could not open the drive', e.message];
         host.innerHTML = '';
-        var card = el(
-            '<div class="card"><div class="card__title">WD diagnostics</div>' +
-            '<p class="hint" style="margin-top:0;">Raw response from each candidate endpoint. Screenshot this and send it over so the right one can be wired up for good.</p></div>'
-        );
-        results.forEach(function (r) {
-            var statusLabel = r.error ? 'ERROR' : (r.status + '');
-            var ok = !r.error && r.status >= 200 && r.status < 300;
-            card.appendChild(el(
-                '<div class="grp">' +
-                    '<div class="grp__head"><span class="grp__title" style="font-size:12.5px;">' + esc(r.path) + '</span>' +
-                        '<span class="grp__time" style="color:' + (ok ? 'var(--green)' : 'var(--red)') + ';">' + esc(statusLabel) + '</span></div>' +
-                    '<div style="font-size:11px; color:var(--ink-3); word-break:break-all; white-space:pre-wrap; max-height:80px; overflow:auto;">' +
-                        esc(r.error || r.snippet || '(empty body)') +
-                    '</div>' +
-                '</div>'
-            ));
-        });
+        var card = el('<div class="card"><div class="card__title">' + esc(help[0]) + '</div><p class="hint" style="margin-top:0;">' + esc(help[1]) + '</p><button class="btn btn--dark">Try again</button></div>');
+        card.querySelector('button').addEventListener('click', function () { openDrive(host, session, path); });
         host.appendChild(card);
+        host.appendChild(driveLog());
+    }
+
+    // Runs the full check and shows the log with one button to copy all of it.
+    function driveLog() {
+        var card = el('<div class="card"><div class="card__title">Drive log</div><button class="btn" disabled>Getting the log...</button><pre class="wd-log" hidden></pre></div>');
+        var btn = card.querySelector('button'), pre = card.querySelector('pre');
+        btn.addEventListener('click', function () { copyText(pre.textContent, 'Log copied. Paste it in a message.'); });
+        card._ready = TwellerWD.diagnose().then(function (r) {
+            pre.textContent = r.text;
+            card.querySelector('.card__title').textContent = r.connected ? 'Drive log: connected' : 'Drive log';
+        }, function (e) {
+            pre.textContent = 'The check itself failed: ' + e.message + '\n' + (e.data && e.data.log || '');
+        }).then(function () {
+            pre.hidden = false;
+            btn.disabled = false;
+            btn.textContent = 'Copy the whole log';
+        });
+        return card;
     }
 
     async function renderWdBrowser(host, path, session) {
         host.innerHTML = '<div class="card"><div class="spin"></div></div>';
-        var listing = await TwellerWD.list(path);
-
-        var card = el('<div class="card"><div class="card__title">WD: ' + esc(path) + '</div></div>');
-        if (path !== '/') {
-            var up = el('<div class="row"><span class="row__body"><div class="row__name">.. (up)</div></span></div>');
-            up.addEventListener('click', function () {
-                renderWdBrowser(host, path.replace(/\/[^/]+\/?$/, '') || '/', session);
-            });
-            card.appendChild(up);
+        var listing;
+        try {
+            listing = await TwellerWD.list(path);
+        } catch (e) {
+            if (!host.isConnected) return;
+            if (e.code === 'lost' || e.code === 'not_found') return driveProblem(host, session, path, e);
+            host.innerHTML = '';
+            var oops = el('<div class="card"><div class="card__title">Could not open this folder</div><p class="hint" style="margin-top:0;">' + esc(path) + '<br>' + esc(e.message) + '</p><button class="btn btn--ghost">Back to the start of the drive</button></div>');
+            oops.querySelector('button').addEventListener('click', function () { renderWdBrowser(host, '/', session); });
+            host.appendChild(oops);
+            return;
         }
-        listing.dirs.forEach(function (dname) {
-            var row = el('<div class="row"><span class="row__body"><div class="row__name">📁 ' + esc(dname) + '</div></span><span class="row__chev">' + ICONS.chev + '</span></div>');
-            row.addEventListener('click', function () { renderWdBrowser(host, (path.replace(/\/+$/, '') || '') + '/' + dname, session); });
-            card.appendChild(row);
-        });
+        if (!host.isConnected) return;
 
-        if (!listing.dirs.length && !listing.files.length) {
-            card.appendChild(el(
-                '<p class="empty">Nothing found at this path via the endpoints this app knows.<br>' +
-                'Try a specific folder path, or run <strong>Diagnose WD connection</strong>.</p>'
-            ));
+        var parts = path.split('/').filter(Boolean);
+        var card = el('<div class="card"><div class="card__title">' + esc(parts.length ? parts[parts.length - 1] : 'My Passport') + '</div>' +
+            (parts.length > 1 ? '<p class="hint wd-path">' + esc(parts.join(' / ')) + '</p>' : '') + '</div>');
+        function row(name, meta, to) {
+            var r = el('<button class="row wd-row"><span class="row__body"><span class="row__name">' + name + '</span>' + (meta ? '<span class="row__meta">' + meta + '</span>' : '') + '</span><span class="row__chev">' + ICONS.chev + '</span></button>');
+            r.addEventListener('click', function () { renderWdBrowser(host, to, session); });
+            card.appendChild(r);
         }
+        var last = localStorage.getItem('tb_wd_last');
+        if (!parts.length && last) row('Last folder you used', esc(last.split('/').filter(Boolean).join(' / ')), last);
+        if (parts.length) row('Up one folder', '', '/' + parts.slice(0, -1).join('/'));
 
         var jpegs = listing.files.filter(function (f) { return TwellerWD.isJpeg(f.name); });
+        var raws = listing.files.filter(function (f) { return TwellerWD.isRaw(f.name); }).length;
         if (jpegs.length) {
-            var btn = el('<button class="btn">Import ' + jpegs.length + ' JPEG(s) from this folder</button>');
-            btn.addEventListener('click', async function () {
-                btn.disabled = true;
-                var items = [];
-                for (var i = 0; i < jpegs.length; i++) {
-                    btn.textContent = 'Reading EXIF ' + (i + 1) + '/' + jpegs.length + '...';
-                    var dt = null;
-                    try {
-                        dt = TwellerExif.dateTimeOriginal(await TwellerWD.fetchHead(jpegs[i].path, 131072));
-                    } catch (e) {}
-                    items.push({ name: jpegs[i].name, date: dt, wdPath: jpegs[i].path });
-                }
-                renderGroups(host, TwellerExif.groupByGap(items, 120), session);
-            });
+            var bytes = jpegs.reduce(function (a, f) { return a + f.size; }, 0);
+            var btn = el('<button class="btn btn--dark">Use the ' + jpegs.length + (jpegs.length === 1 ? ' photo' : ' photos') + ' in this folder</button>');
+            btn.addEventListener('click', function () { readWdFolder(host, path, jpegs, btn, session); });
             card.appendChild(btn);
+            card.appendChild(el('<p class="hint">' + jpegs.length + ' JPEG, ' + fmtMB(bytes) + (raws ? '. ' + raws + ' RAW files are left alone.' : '') + '</p>'));
+        } else if (raws) {
+            card.appendChild(el('<p class="empty">' + raws + ' RAW files here and no JPEGs.<br>Culling needs JPEGs: shoot RAW + JPEG, or upload from Lightroom.</p>'));
+        } else if (!listing.dirs.length) {
+            card.appendChild(el('<p class="empty">This folder is empty.</p>'));
         }
+        listing.dirs.forEach(function (d) {
+            row(esc(d.name), d.modified ? new Date(d.modified).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '', TwellerWD.join(path, d.name));
+        });
         host.innerHTML = '';
         host.appendChild(card);
+        if (parts.length) host.scrollIntoView({ block: 'start' });
+    }
+
+    // Capture times, a few photos at once, then the shoots they fall into.
+    async function readWdFolder(host, path, jpegs, btn, session) {
+        btn.disabled = true;
+        var items = [], next = 0, done = 0, lost = null;
+        async function reader() {
+            while (next < jpegs.length && !lost && host.isConnected) {
+                var f = jpegs[next++], dt = null;
+                try { dt = TwellerExif.dateTimeOriginal(await TwellerWD.fetchHead(f.path, 131072)); }
+                catch (e) { if (e.code === 'lost' || e.code === 'not_found') { lost = e; return; } }
+                items.push({ name: f.name, date: dt || (f.modified ? new Date(f.modified) : null), wdPath: f.path });
+                btn.textContent = 'Reading times ' + (++done) + ' of ' + jpegs.length + '...';
+            }
+        }
+        await Promise.all([reader(), reader(), reader(), reader()]);
+        if (!host.isConnected) return;
+        if (lost) return driveProblem(host, session, path, lost);
+        localStorage.setItem('tb_wd_last', path);
+        renderGroups(host, TwellerExif.groupByGap(items, 120), session);
+        var back = el('<button class="btn btn--ghost">Back to the folder</button>');
+        back.addEventListener('click', function () { renderWdBrowser(host, path, session); });
+        host.appendChild(back);
+        host.scrollIntoView({ block: 'start' });
     }
 
     function matchLabel(group, session) {
@@ -2121,18 +2179,28 @@
         var code = session.tracking_code;
         btn.disabled = true;
 
-        var existing = [];
-        try { existing = await TwellerApi.proofFilenames(code); } catch (e) {}
+        // The drive's Wi-Fi has no internet, so the website may be out of reach.
+        // Then the check for photos it already has is made when they upload.
+        var existing = [], unchecked = false, fromDrive = group.items.some(function (i) { return i.wdPath; });
+        try { existing = await TwellerApi.proofFilenames(code); } catch (e) { unchecked = true; }
+        var queued = (await qAll()).filter(function (i) { return i.code === code && (i.type || 'proof') === 'proof'; }).map(function (i) { return i.filename; });
 
-        var added = 0, skipped = 0;
+        var added = 0, skipped = 0, failed = 0, problem = null;
         for (var i = 0; i < group.items.length; i++) {
             var item = group.items[i];
             btn.textContent = 'Preparing ' + (i + 1) + '/' + group.items.length + '...';
 
-            if (existing.indexOf(item.name) !== -1) { skipped++; continue; }
+            if (existing.indexOf(item.name) !== -1 || queued.indexOf(item.name) !== -1) { skipped++; continue; }
 
-            var source = item.file || (item.wdPath ? await TwellerWD.fetchFile(item.wdPath) : null);
-            if (!source) continue;
+            var source;
+            try {
+                source = item.file || await TwellerWD.fetchFile(item.wdPath);
+            } catch (e) {
+                failed++;
+                problem = e;
+                if (e.code === 'lost' || e.code === 'not_found') { failed += group.items.length - i - 1; break; }
+                continue;
+            }
 
             var proof = await TwellerApi.resizeForProof(source);
             await qPut({
@@ -2143,14 +2211,21 @@
                 blob: proof,
                 size: proof.size,
                 status: 'pending',
+                unchecked: unchecked,
                 addedAt: Date.now()
             });
             added++;
         }
 
-        btn.textContent = added + ' queued' + (skipped ? ' (' + skipped + ' already on site)' : '');
         refreshBadge();
-        toast(added + ' proofs queued — open Uploads to send them.');
+        if (failed) {
+            btn.disabled = false;
+            btn.textContent = 'Get the other ' + failed;
+            toast(added + ' queued, ' + failed + ' could not be read from the drive. ' + problem.message, 7000);
+            return;
+        }
+        btn.textContent = added + ' queued' + (skipped ? ' (' + skipped + ' already queued or on site)' : '');
+        toast(added + ' proofs queued. ' + (fromDrive ? 'Go back to your usual Wi-Fi, then open Uploads to send them.' : 'Open Uploads to send them.'), fromDrive ? 6000 : 3200);
     }
 
     // ═════════════════════════════════════════════════════════════
@@ -4845,12 +4920,19 @@
         state.uploading = true;
         btn.disabled = true;
         var bar = document.getElementById('q-bar');
-        var ok = 0, failed = 0, onServer = 0;
+        var ok = 0, failed = 0, onServer = 0, onSite = {}, already = 0;
 
         for (var i = 0; i < pending.length; i++) {
             var item = pending[i], sent = null;
             btn.textContent = 'Uploading ' + (i + 1) + ' / ' + pending.length + '...';
             if (bar) bar.style.width = Math.round((i / pending.length) * 100) + '%';
+            // Queued while the website was out of reach: see now if it has them already.
+            if (item.unchecked) {
+                if (!(item.code in onSite)) {
+                    try { onSite[item.code] = await TwellerApi.proofFilenames(item.code); } catch (e) { onSite[item.code] = []; }
+                }
+                if (onSite[item.code].indexOf(item.filename) !== -1) { item.status = 'done'; already++; await qPut(item); continue; }
+            }
             try {
                 if (item.type === 'gallery') {
                     sent = await TwellerApi.uploadGalleryPhoto(item.code, item.blob, item.filename);
@@ -4875,7 +4957,7 @@
         if (bar) bar.style.width = '100%';
         state.uploading = false;
         refreshBadge();
-        toast(ok + ' uploaded' + (failed ? ', ' + failed + ' failed (tap Upload again to retry)' : '') + '.');
+        toast(ok + ' uploaded' + (already ? ', ' + already + ' already on the website' : '') + (failed ? ', ' + failed + ' failed (tap Upload again to retry)' : '') + '.');
         if (onServer) warnOnServer(onServer);
         renderQueue();
     }

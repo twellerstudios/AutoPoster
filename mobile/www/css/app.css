@@ -491,6 +491,11 @@ a { color: var(--gold-deep); text-decoration: none; }
 .grp__head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .grp__title { font-weight: 700; font-size: 14px; }
 .grp__time { font-size: 12px; color: var(--ink-3); flex-shrink: 0; }
+.wd-more { display: block; margin: 14px auto 0; padding: 10px 12px; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 13.5px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+#wd-settings { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
+.wd-row { width: 100%; border-width: 0 0 1px; background: none; font: inherit; color: inherit; text-align: left; }
+.wd-path { margin: -4px 0 6px; word-break: break-word; }
+.wd-log { margin: 14px 0 0; padding: 12px; max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); font: 11.5px/1.5 ui-monospace, Menlo, Consolas, monospace; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
 .grp__match { font-size: 12.5px; margin-top: 6px; color: var(--ink-2); }
 
 /* ── Tab bar ───────────────────────────────────────────────── */

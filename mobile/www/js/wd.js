@@ -1,162 +1,77 @@
 /**
- * WD My Passport Wireless Pro adapter.
+ * WD My Passport Wireless Pro.
  *
- * When the phone joins the WD's Wi-Fi, the drive serves its filesystem
- * over HTTP at 192.168.60.1. This adapter browses folders and streams
- * files. In the installed Android app, requests go through Capacitor's
- * native HTTP (no CORS); in a plain browser the WD blocks cross-origin
- * reads, so the device photo picker is the fallback there.
+ * The drive's web address refuses its file list ("User not authorized"), so
+ * the app reads it the way a computer does, over file sharing. That needs the
+ * installed app: native/DrivePlugin.java does the talking.
  */
 var TwellerWD = (function () {
     'use strict';
 
-    var HOST = 'http://192.168.60.1';
+    var KEYS = { host: 'tb_wd_host', user: 'tb_wd_user', pass: 'tb_wd_pass' };
 
-    function isNative() {
-        return !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+    function plugin() {
+        var c = window.Capacitor;
+        return c && c.isNativePlatform && c.isNativePlatform() && c.Plugins && c.Plugins.Drive || null;
     }
 
-    async function nativeGet(url, responseType) {
-        var http = window.Capacitor.Plugins.CapacitorHttp;
-        var res = await http.get({ url: url, responseType: responseType || 'text', readTimeout: 20000, connectTimeout: 8000 });
-        if (res.status < 200 || res.status >= 300) throw new Error('HTTP ' + res.status);
-        return res.data;
+    function settings() {
+        return { host: localStorage.getItem(KEYS.host) || '', user: localStorage.getItem(KEYS.user) || '', pass: localStorage.getItem(KEYS.pass) || '' };
+    }
+    function saveSettings(s) {
+        // People paste the address from a browser: keep just the host.
+        var host = String(s.host || '').trim().replace(/^[a-z]+:\/\//i, '').replace(/^\\+/, '').replace(/[\/\\:].*$/, '');
+        localStorage.setItem(KEYS.host, host);
+        localStorage.setItem(KEYS.user, String(s.user || '').trim());
+        localStorage.setItem(KEYS.pass, s.pass || '');
     }
 
-    /** Is the WD box reachable right now? */
-    async function detect() {
-        try {
-            if (isNative()) {
-                await nativeGet(HOST + '/', 'text');
-            } else {
-                // no-cors probe: resolves if the host answered at all
-                await fetch(HOST + '/', { mode: 'no-cors', signal: AbortSignal.timeout(5000) });
-            }
-            return true;
-        } catch (e) {
-            return false;
-        }
-    }
+    /** Find the drive and sign in. Errors carry a code: not_found, sharing_off, refused. */
+    function open() { return plugin().connect(settings()); }
 
-    /**
-     * List a directory. Tries the WD REST API first (the same one the
-     * drive's own web UI calls), then falls back to parsing an HTML index.
-     * Returns { dirs: [names], files: [{name, path, size}] }.
-     */
+    /** { dirs: [{name, modified}], files: [{name, path, size, modified}] }, newest folder first. */
     async function list(path) {
-        path = path || '/';
-
-        // WD REST API
-        try {
-            var api = HOST + '/api/2.1/rest/dir_contents?path=' + encodeURIComponent(path) + '&format=json';
-            var data = isNative() ? await nativeGet(api) : await (await fetch(api)).json();
-            if (typeof data === 'string') data = JSON.parse(data);
-            var items = (data && (data.items || (data.dir_contents && data.dir_contents.item))) || [];
-            if (!Array.isArray(items)) items = [items];
-
-            var out = { dirs: [], files: [] };
-            items.forEach(function (it) {
-                var name = it.name || it.title || '';
-                if (!name) return;
-                var isDir = (it.is_dir === true) || it.mime_type === 'application/x-folder' || it.type === 'dir';
-                if (isDir) out.dirs.push(name);
-                else out.files.push({ name: name, path: joinPath(path, name), size: parseInt(it.size || 0, 10) });
-            });
-            return out;
-        } catch (e) { /* fall through */ }
-
-        // Plain HTML directory index fallback
-        var html = isNative() ? await nativeGet(HOST + path) : await (await fetch(HOST + path)).text();
-        var out2 = { dirs: [], files: [] };
-        var re = /href="([^"?#]+)"/gi, m;
-        while ((m = re.exec(html))) {
-            var href = decodeURIComponent(m[1]);
-            if (href === '../' || href.charAt(0) === '/') continue;
-            if (href.slice(-1) === '/') out2.dirs.push(href.slice(0, -1));
-            else out2.files.push({ name: href, path: joinPath(path, href), size: 0 });
-        }
-        return out2;
+        var entries = (await plugin().list({ path: path || '/' })).entries;
+        var out = { dirs: [], files: [] };
+        entries.forEach(function (e) {
+            if (e.dir) out.dirs.push(e);
+            else out.files.push({ name: e.name, path: join(path, e.name), size: e.size, modified: e.modified });
+        });
+        out.dirs.sort(function (a, b) { return b.modified - a.modified || a.name.localeCompare(b.name); });
+        out.files.sort(function (a, b) { return a.name.localeCompare(b.name); });
+        return out;
     }
 
-    function joinPath(dir, name) {
-        return (dir.replace(/\/+$/, '') || '') + '/' + name;
-    }
+    function join(dir, name) { return (dir || '').replace(/\/+$/, '') + '/' + name; }
 
-    /** Fetch the first `bytes` of a file (enough for EXIF). */
+    /** The first bytes of a file (enough for the capture time). */
     async function fetchHead(path, bytes) {
-        var url = HOST + encodeURI(path);
-        if (isNative()) {
-            var b64 = await nativeGet(url, 'blob'); // Capacitor returns base64
-            var raw = atob(String(b64).slice(0, Math.ceil((bytes || 131072) * 4 / 3)));
-            var arr = new Uint8Array(raw.length);
-            for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-            return arr.buffer;
-        }
-        var res = await fetch(url, { headers: { 'Range': 'bytes=0-' + ((bytes || 131072) - 1) } });
-        return res.arrayBuffer();
+        var raw = atob((await plugin().head({ path: path, bytes: bytes || 131072 })).data);
+        var arr = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+        return arr.buffer;
     }
 
-    /** Fetch a whole file as a Blob. */
+    /** A whole photo as a Blob, by way of a temporary file on the phone. */
     async function fetchFile(path) {
-        var url = HOST + encodeURI(path);
-        if (isNative()) {
-            var b64 = await nativeGet(url, 'blob');
-            var raw = atob(b64);
-            var arr = new Uint8Array(raw.length);
-            for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-            return new Blob([arr], { type: 'image/jpeg' });
+        var file = (await plugin().fetch({ path: path })).file;
+        try {
+            var res = await fetch(window.Capacitor.convertFileSrc(file));
+            if (!res.ok) throw new Error('Could not read the copied photo.');
+            return new Blob([await res.arrayBuffer()], { type: 'image/jpeg' });
+        } finally {
+            plugin().release({ file: file });
         }
-        var res = await fetch(url);
-        return res.blob();
     }
 
-    function isJpeg(name) {
-        return /\.(jpe?g)$/i.test(name);
-    }
+    /** { text, connected }: everything the drive answered, ready to copy. No passwords. */
+    function diagnose() { return plugin().diagnose(settings()); }
 
-    /**
-     * Probe a handful of candidate endpoints/paths and report exactly what
-     * came back from each. The WD's real API varies by firmware and model —
-     * rather than guess again, this collects hard evidence (status + first
-     * bytes of body) so the right one can be picked with certainty.
-     */
-    async function diagnose() {
-        var candidates = [
-            '/',
-            '/api/2.1/rest/dir_contents?path=/&format=json',
-            '/api/2.1/rest/ls?path=/&format=json',
-            '/api/1.0/rest/dir_contents?path=/&format=json',
-            '/sd0/',
-            '/sd1/',
-            '/Internal Storage/',
-            '/DCIM/',
-            '/nas/',
-            '/Volumes/'
-        ];
-
-        var results = [];
-        for (var i = 0; i < candidates.length; i++) {
-            var path = candidates[i];
-            var url = HOST + path;
-            var entry = { path: path, url: url, status: null, snippet: '', error: '' };
-            try {
-                if (isNative()) {
-                    var http = window.Capacitor.Plugins.CapacitorHttp;
-                    var res = await http.get({ url: url, responseType: 'text', readTimeout: 6000, connectTimeout: 5000 });
-                    entry.status = res.status;
-                    entry.snippet = String(res.data || '').slice(0, 300);
-                } else {
-                    var r = await fetch(url, { signal: AbortSignal.timeout(6000) });
-                    entry.status = r.status;
-                    entry.snippet = (await r.text()).slice(0, 300);
-                }
-            } catch (e) {
-                entry.error = e.message || String(e);
-            }
-            results.push(entry);
-        }
-        return results;
-    }
-
-    return { detect: detect, list: list, fetchHead: fetchHead, fetchFile: fetchFile, isJpeg: isJpeg, diagnose: diagnose, HOST: HOST };
+    return {
+        available: function () { return !!plugin(); },
+        settings: settings, saveSettings: saveSettings, open: open, list: list, join: join,
+        fetchHead: fetchHead, fetchFile: fetchFile, diagnose: diagnose,
+        isJpeg: function (name) { return /\.jpe?g$/i.test(name); },
+        isRaw: function (name) { return /\.(arw|cr2|cr3|nef|nrw|raf|orf|rw2|dng|pef|srw|raw)$/i.test(name); }
+    };
 })();

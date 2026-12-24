@@ -1,6 +1,12 @@
 package com.twellerstudios.bookings;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
 import android.content.ContentValues;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -18,10 +24,13 @@ import android.webkit.MimeTypeMap;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -38,7 +47,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /** The My Passport drive for the app's pages (window.Capacitor.Plugins.Drive). */
-@CapacitorPlugin(name = "Drive")
+@CapacitorPlugin(name = "Drive", permissions = @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }))
 public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
 
     private final ExecutorService work = Executors.newFixedThreadPool(4);
@@ -58,11 +67,72 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
         drive = new DriveClient(net);
         File[] old = folder().listFiles();
         if (old != null) for (File f : old) f.delete();   // left over from an import that was cut short
+        opened(getActivity().getIntent());
+    }
+
+    // ── Notifications ────────────────────────────────────────────
+
+    private static final String GO = "tweller_go";
+
+    private NotificationManager notes() { return (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE); }
+
+    /** Asks once, on Android 13 and newer. Older phones allow it from the start. */
+    @PluginMethod
+    public void askNotify(PluginCall call) {
+        if (Build.VERSION.SDK_INT < 33 || getPermissionState("notifications") == PermissionState.GRANTED) call.resolve();
+        else requestPermissionForAlias("notifications", call, "asked");
+    }
+
+    @PermissionCallback
+    private void asked(PluginCall call) { call.resolve(); }
+
+    /** { id, title, text, done, of, go }. With "of" it shows a bar and stays quiet; without, it makes itself heard. */
+    @PluginMethod
+    public void notify(PluginCall call) {
+        int id = call.getInt("id", 1), of = call.getInt("of", 0);
+        boolean busy = of > 0;
+        String channel = busy ? "working" : "ready";
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            notes().createNotificationChannel(new NotificationChannel(channel, busy ? "Copying and uploading" : "Photos ready", busy ? NotificationManager.IMPORTANCE_LOW : NotificationManager.IMPORTANCE_DEFAULT));
+            b = new Notification.Builder(getContext(), channel);
+            if (busy) b.setTimeoutAfter(120000);   // if the phone puts the app to sleep, an old bar does not stay behind
+        } else b = new Notification.Builder(getContext());
+        Intent open = new Intent(getContext(), getActivity().getClass()).setAction(Intent.ACTION_MAIN)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra(GO, call.getString("go", ""));
+        b.setSmallIcon(busy ? android.R.drawable.stat_sys_upload : android.R.drawable.stat_sys_upload_done)
+            .setColor(0xFFC9A227)
+            .setContentTitle(call.getString("title", "")).setContentText(call.getString("text", ""))
+            .setContentIntent(PendingIntent.getActivity(getContext(), id, open, PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0)))
+            .setOnlyAlertOnce(busy).setAutoCancel(!busy).setOngoing(busy);
+        if (busy) b.setProgress(of, call.getInt("done", 0), false);
+        notes().notify(id, b.build());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void unnotify(PluginCall call) {
+        notes().cancel(call.getInt("id", 1));
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) { opened(intent); }
+
+    /** A notification was tapped: the pages hear where to go, also when the app was closed. */
+    private void opened(Intent intent) {
+        String go = intent == null ? null : intent.getStringExtra(GO);
+        if (go == null || go.isEmpty()) return;
+        intent.removeExtra(GO);
+        JSObject o = new JSObject();
+        o.put("go", go);
+        notifyListeners("opened", o, true);
     }
 
     @Override
     protected void handleOnDestroy() {
         net.stop();
+        notes().cancel(1);
         work.shutdownNow();
         pictures.shutdownNow();
         backups.shutdownNow();
@@ -136,7 +206,7 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
         run(call, new Job() { public JSObject run() throws Exception {
             File f = File.createTempFile("drive", ".jpg", folder());
             try {
-                drive.copy(call.getString("path", ""), f);
+                drive.copy(call.getString("path", ""), f, tell("fetching", call.getString("path", "")));
             } catch (Exception e) {
                 f.delete();
                 throw e;

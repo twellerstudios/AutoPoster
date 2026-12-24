@@ -289,11 +289,30 @@ class TwellerFlow2_Notifications {
             $headers    = array_merge( $headers, TwellerFlow2_Email_Templates::studio_headers( $recipients ) );
         }
 
-        $html_body = self::wrap_email_html( $body );
+        $html_body = self::wrap_email_html( $body . self::button_addresses( $body ) );
         $sent = wp_mail( $to, $subject, $html_body, $headers, $attachments );
 
         remove_action( 'phpmailer_init', array( __CLASS__, 'configure_smtp' ) );
         return $sent;
+    }
+
+    /**
+     * The main buttons' own addresses, written out under the email.
+     *
+     * Mail services such as Brevo replace every link with one of theirs to
+     * count clicks, so a button goes nowhere while their server is down.
+     * They leave plain text alone, and mail apps make it tappable, so this
+     * must never become an <a>.
+     */
+    public static function button_addresses( $body ) {
+        if ( ! preg_match_all( "/<a href='([^']+)' class='tf2e-btn' style='([^']*)'>(.*?)<\/a>/s", (string) $body, $m, PREG_SET_ORDER ) ) return '';
+        $rows = array();
+        foreach ( $m as $b ) {
+            if ( strpos( $b[2], 'background:' . self::C_GOLD ) === false || strpos( $b[1], 'http' ) !== 0 ) continue;
+            $rows[ $b[1] ] = "<br><strong style='font-weight:600;'>" . $b[3] . ":</strong> <span style='word-break:break-all;'>" . $b[1] . '</span>';
+        }
+        if ( ! $rows ) return '';
+        return "<p style='margin:28px 0 0; padding-top:16px; border-top:1px solid " . self::C_BORDER . "; color:" . self::C_MUTED . "; font-size:12px; line-height:1.6;'>If a button does not open, use the address here instead." . implode( '', $rows ) . '</p>';
     }
 
     private static function log_notification( $session_id, $recipient, $subject, $body, $status ) {

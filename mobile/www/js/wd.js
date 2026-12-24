@@ -64,7 +64,10 @@ var TwellerWD = (function () {
     }
 
     /** A whole photo as a Blob, by way of a temporary file on the phone. */
-    async function fetchFile(path) { return blobOf((await plugin().fetch({ path: path })).file); }
+    async function fetchFile(path, onPart) {
+        var ear = onPart && plugin().addListener && await plugin().addListener('fetching', function (p) { if (p.path === path) onPart(p.of ? p.done / p.of : 0); });
+        try { return await blobOf((await plugin().fetch({ path: path })).file); } finally { if (ear) ear.remove(); }
+    }
     /** The large picture a camera stores inside a RAW. */
     async function fetchRaw(path) { return blobOf((await plugin().view({ path: path, raw: true })).file); }
     async function blobOf(file) {
@@ -193,6 +196,14 @@ var TwellerWD = (function () {
         finally { if (ear) ear.remove(); }
     }
 
+    // ── Notifications ────────────────────────────────────────────
+
+    function askNotify() { return plugin() && plugin().askNotify ? plugin().askNotify().catch(function () {}) : Promise.resolve(); }
+    /** { id, title, text, done, of, go }: with "of" a quiet one with a bar. */
+    function notify(o) { if (plugin() && plugin().notify) plugin().notify(o).catch(function () {}); }
+    function unnotify(id) { if (plugin() && plugin().unnotify) plugin().unnotify({ id: id }).catch(function () {}); }
+    function onOpened(fn) { if (plugin() && plugin().addListener) plugin().addListener('opened', function (o) { fn(o.go); }); }
+
     // ── The phone's connections ──────────────────────────────────
 
     /** { way: wifi | cellular | none | unknown, deadWifi }, or null in a browser. */
@@ -218,6 +229,7 @@ var TwellerWD = (function () {
         collect: collect, cards: cards, free: free, backup: backup, awake: awake,
         upload: upload, stopUpload: stopUpload, taken: taken,
         thumb: thumb, view: view, play: play, stopPlaying: stopPlaying, save: save,
+        askNotify: askNotify, notify: notify, unnotify: unnotify, onOpened: onOpened,
         network: network, onNetwork: onNetwork,
         isJpeg: isJpeg, isRaw: isRaw, isVideo: isVideo, isPhoto: isPhoto
     };

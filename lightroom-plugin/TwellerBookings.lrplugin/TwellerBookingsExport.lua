@@ -1017,7 +1017,12 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                 { field = "Authorization", value = "Bearer " .. apiKey },
             }, "POST", 30 )
             if body and jsonBool( body, "ok" ) then
-                deliveredMsg = "\n\nSelection gallery is live — the client has been emailed to pick their photos."
+                -- An older website does not say whether the email went.
+                if body:find( '"emailed"%s*:%s*false' ) then
+                    deliveredMsg = "\n\nSelection gallery is live, but the client was NOT emailed. Send them the link yourself, for example on WhatsApp."
+                else
+                    deliveredMsg = "\n\nSelection gallery is live — the client has been emailed to pick their photos."
+                end
             else
                 deliveredMsg = "\n\nWarning: proofs uploaded, but could not mark the selection gallery ready: " .. tostring( body )
                 log( "Culling ready warning: " .. tostring( body ) )

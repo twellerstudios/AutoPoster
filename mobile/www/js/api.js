@@ -459,6 +459,9 @@ var TwellerApi = (function () {
         return postForm(base() + '/culling/' + encodeURIComponent(code) + '/ready', {});
     }
 
+    /** Every culling photo online: { proofs: [{ id, filename, thumb_url, url, selected }] } */
+    function fetchProofs(code) { return getJson(base() + '/culling/' + encodeURIComponent(code) + '/proofs?' + keyParam()); }
+
     /** The client's submitted picks: [{filename, star}]. */
     async function getSelections(code) {
         return getJson(base() + '/culling/' + encodeURIComponent(code) + '/selections?' + keyParam());
@@ -618,6 +621,7 @@ var TwellerApi = (function () {
         uploadProof: uploadProof,
         markCullingReady: markCullingReady,
         getSelections: getSelections,
+        fetchProofs: fetchProofs,
         galleryFilenames: galleryFilenames,
         uploadGalleryPhoto: uploadGalleryPhoto,
         fetchRaws: fetchRaws,

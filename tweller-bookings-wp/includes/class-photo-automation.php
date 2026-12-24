@@ -556,6 +556,16 @@ class TwellerFlow2_Photo_Automation {
         $selections = array();
         if ( class_exists( 'TwellerFlow2_Culling' ) ) {
             $culling = TwellerFlow2_Culling::get_summary( $session->id );
+            // A few of the uploaded photos, and when the last one came in.
+            $culling['preview'] = array();
+            $culling['last_at'] = '';
+            if ( $culling['proof_count'] ) {
+                $proofs = TwellerFlow2_Culling::get_proofs( $session->id );
+                foreach ( array_slice( $proofs, 0, 5 ) as $p ) {
+                    $culling['preview'][] = array( 'id' => (int) $p->id, 'thumb' => TwellerFlow2_Culling::proof_urls( $code, $p )['thumb_url'] );
+                }
+                $culling['last_at'] = max( array_map( function ( $p ) { return (string) $p->uploaded_at; }, $proofs ) );
+            }
             if ( ! empty( $culling['submitted'] ) ) {
                 foreach ( TwellerFlow2_Culling::get_selections( $session->id ) as $sel ) {
                     $selections[] = array(

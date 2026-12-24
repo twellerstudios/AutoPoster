@@ -594,8 +594,7 @@ class TwellerFlow2_Studio {
         $notify = $request->get_param( 'notify' );
         $emailed = false;
         if ( ( $notify === null || (int) $notify === 1 ) && ! empty( $session->client_email ) ) {
-            TwellerFlow2_Culling::send_culling_email( $session );
-            $emailed = true;
+            $emailed = TwellerFlow2_Culling::send_culling_email( $session );
         }
         return rest_ensure_response( array(
             'ok'          => true,

@@ -36,6 +36,7 @@
     --shadow-raised: 0 2px 6px rgba(16,16,16,0.08), 0 12px 32px rgba(16,16,16,0.10);
 
     --tabbar-h: 62px;
+    --now-h: 0px;          /* the bar with what is going on, set by app.js */
     --safe-bottom: env(safe-area-inset-bottom, 0px);
     --safe-top: env(safe-area-inset-top, 0px);
 }
@@ -61,7 +62,7 @@ a { color: var(--gold-deep); text-decoration: none; }
 
 #view {
     min-height: 100%;
-    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 24px);
+    padding-bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--now-h) + 24px);
 }
 
 .screen { animation: screen-in 0.18s ease-out; }
@@ -556,7 +557,7 @@ a { color: var(--gold-deep); text-decoration: none; }
     display: none;
     position: fixed;
     left: 16px; right: 16px;
-    bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 14px);
+    bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--now-h) + 14px);
     z-index: 200;
     background: var(--black);
     color: #fff;
@@ -664,7 +665,7 @@ a { color: var(--gold-deep); text-decoration: none; }
 .sp-bar {
     position: sticky;
     /* sits on top of the fixed tab bar, not behind it */
-    bottom: calc(var(--tabbar-h) + var(--safe-bottom));
+    bottom: calc(var(--tabbar-h) + var(--safe-bottom) + var(--now-h));
     z-index: 5;
     background: var(--surface);
     border-top: 1px solid var(--line);
@@ -1104,3 +1105,67 @@ a { color: var(--gold-deep); text-decoration: none; }
 .grp__raws { display: flex; align-items: flex-start; margin: 4px 0 14px; font-size: 13px; color: var(--ink-2); }
 .grp__raws input { flex-shrink: 0; width: 20px; height: 20px; margin: 1px 10px 0 0; accent-color: var(--gold); }
 .grp__raws strong { color: var(--ink); font-size: 14px; }
+
+/* ── What is going on now (above the tabs, on every screen) ── */
+
+#now { position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + var(--safe-bottom)); z-index: 29; }
+.now__row { display: flex; align-items: center; background: var(--black); color: #fff; border-top: 1px solid rgba(255,255,255,0.14); }
+.now__open { flex: 1; min-width: 0; display: flex; align-items: center; padding: 8px 14px; min-height: 60px; text-align: left; }
+.now__pic { flex: 0 0 42px; width: 42px; height: 42px; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: center; color: var(--gold); font-weight: 800; }
+.now__pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.now__row--bad .now__pic { background: var(--red); color: #fff; }
+.now__spin { width: 18px; height: 18px; border: 2.5px solid rgba(201,162,39,0.3); border-top-color: var(--gold); border-radius: 50%; animation: spin 0.8s linear infinite; }
+.now__body { flex: 1; min-width: 0; margin: 0 12px; }
+.now__title, .now__sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.now__title { font-size: 14px; font-weight: 700; }
+.now__sub { font-size: 12px; color: rgba(255,255,255,0.72); }
+.now__row .progress { display: block; background: rgba(255,255,255,0.18); height: 4px; margin: 5px 0 0; }
+.now__row .progress__bar { display: block; }
+.now__end { font-size: 13px; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; }
+.now__x { width: 46px; height: 60px; color: rgba(255,255,255,0.72); font-size: 15px; }
+
+/* ── Upload jobs ───────────────────────────────────────────── */
+
+.job__head { display: flex; align-items: center; margin-bottom: 12px; }
+.job__who { flex: 1; min-width: 0; margin: 0 10px; }
+.job__who span { display: block; }
+.job .progress { margin: 0 0 8px; }
+.job__line { display: block; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.job__pics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; width: 100%; margin-top: 10px; }
+.job__pics--big { grid-template-columns: repeat(3, 1fr); }
+.job__p { position: relative; display: block; border-radius: 6px; overflow: hidden; background: var(--gray-soft); }
+.job__p::before { content: ''; display: block; padding-top: 100%; }
+.job__img { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
+.job__img svg { width: 20px; height: 20px; stroke: var(--ink-3); }
+.job__img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.job__p--pending .job__img img { opacity: 0.55; }
+.job__st { position: absolute; right: 4px; bottom: 4px; min-width: 18px; height: 18px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; color: #fff; }
+.job__st:empty { display: none; }
+.job__p--done .job__st { background: var(--green); }
+.job__p--error .job__st { background: var(--red); }
+.job__p--picked .job__st { background: var(--gold); color: var(--black); }
+.job__p--now .job__st { display: flex; width: 18px; background: var(--black); }
+.job__p--now .job__st::after { content: ''; width: 10px; height: 10px; border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+.job__more { font-size: 0; }
+.job__more span { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; color: var(--ink-2); }
+.job-label { margin: 22px 4px 0; }
+.job__rest { position: absolute; top: 0; left: 0; right: 0; bottom: 0; display: flex; align-items: center; justify-content: center; background: rgba(16,16,16,0.55); color: #fff; font-weight: 700; }
+.job--past { display: block; width: 100%; text-align: left; }
+.job--past .job__line { margin-top: 8px; }
+.job > .btn { margin-top: 12px; }
+.action .progress { margin: 8px 0 0; }
+.action--live .action__sub { color: var(--ink); font-weight: 600; }
+
+.steps { list-style: none; display: flex; margin: 4px 0 6px; }
+.steps li { flex: 1; min-width: 0; position: relative; padding-top: 20px; font-size: 11.5px; color: var(--ink-3); }
+.steps li::before { content: ''; position: absolute; top: 2px; left: 0; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--line-strong); background: var(--surface); z-index: 1; }
+.steps li::after { content: ''; position: absolute; top: 7px; left: 12px; right: 0; height: 2px; background: var(--line-strong); }
+.steps li:last-child::after { display: none; }
+.steps strong, .steps span { display: block; padding-right: 6px; }
+.steps strong { font-size: 12.5px; }
+.steps .is-done::before { background: var(--green); border-color: var(--green); }
+.steps .is-done::after { background: var(--green); }
+.steps .is-done strong, .steps .is-now strong { color: var(--ink); }
+.steps .is-now::before { border-color: var(--gold); background: var(--gold); }
+
+@media (prefers-reduced-motion: reduce) { .now__spin, .job__p--now .job__st::after { animation-duration: 3s; } }

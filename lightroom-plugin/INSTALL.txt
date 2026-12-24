@@ -3,7 +3,7 @@ Tweller Bookings
 
 INSTALL / UPDATE:
 1. Close Lightroom. Replace your "TwellerBookings.lrplugin" folder with this one.
-2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.8.0.
+2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.8.1.
 
 EXPORT AN ALBUM:
 1. Select the finished photos. File > Export > Tweller Bookings.

@@ -18,6 +18,7 @@ const PERMISSIONS = [
     'android.permission.CAMERA',
     'android.permission.INTERNET',
     'android.permission.ACCESS_NETWORK_STATE',
+    'android.permission.POST_NOTIFICATIONS',     // progress and "proofs ready"
     'android.permission.CHANGE_NETWORK_STATE',   // mobile data for the website while on the drive's Wi-Fi
 ];
 const FEATURES = [

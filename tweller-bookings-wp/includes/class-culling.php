@@ -152,6 +152,13 @@ class TwellerFlow2_Culling {
             'callback'            => array( __CLASS__, 'rest_get_proofs_with_status' ),
             'permission_callback' => function() { return current_user_can( 'manage_options' ); },
         ));
+
+        // The same for the app
+        register_rest_route( $ns, '/culling/(?P<code>[a-zA-Z0-9\-]+)/proofs', array(
+            'methods'             => 'GET',
+            'callback'            => array( __CLASS__, 'rest_get_proofs_with_status' ),
+            'permission_callback' => array( 'TwellerFlow2_Photo_Automation', 'verify_api_key' ),
+        ));
     }
 
     // ── Database ───────────────────────────────────────
@@ -699,7 +706,7 @@ class TwellerFlow2_Culling {
         }
 
         // Send culling email to client
-        self::send_culling_email( $session );
+        $emailed = self::send_culling_email( $session );
 
         $proof_count = self::count_proofs( $session->id );
 
@@ -707,6 +714,8 @@ class TwellerFlow2_Culling {
             'ok'          => true,
             'proof_count' => $proof_count,
             'culling_url' => $culling_url,
+            'emailed'     => $emailed,
+            'has_email'   => ! empty( $session->client_email ),
         ));
     }
 
@@ -905,8 +914,9 @@ class TwellerFlow2_Culling {
         return 'TT$' . number_format( $n, floor( $n ) == $n ? 0 : 2 );
     }
 
+    /** True when the email was handed to the mail service. */
     public static function send_culling_email( $session ) {
-        if ( empty( $session->client_email ) ) return;
+        if ( empty( $session->client_email ) ) return false;
 
         $culling_url = self::get_culling_page_url( $session->tracking_code );
         $pricing     = TwellerFlow2_Studio::pricing( $session );
@@ -949,7 +959,7 @@ class TwellerFlow2_Culling {
             'choose_button'   => $choose_button,
         ) );
 
-        TwellerFlow2_Notifications::send_email( $session, $subject, $body );
+        return (bool) TwellerFlow2_Notifications::send_email( $session, $subject, $body );
     }
 
     // ── Helpers ────────────────────────────────────────
@@ -1547,12 +1557,14 @@ class TwellerFlow2_Culling {
         update_option( 'tweller_culling_url_' . $session->id, $culling_url );
 
         // Send client email
-        self::send_culling_email( $session );
+        $emailed = self::send_culling_email( $session );
 
         return rest_ensure_response( array(
             'ok'          => true,
             'proof_count' => self::count_proofs( $session->id ),
             'culling_url' => $culling_url,
+            'emailed'     => $emailed,
+            'has_email'   => ! empty( $session->client_email ),
         ));
     }
 

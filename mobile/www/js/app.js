@@ -24,6 +24,8 @@
         clientFilter: { search: '', stage: '_albums', type: '' },
         up: null,             // the upload going on: { at, of, stop }
         backup: null,         // the card being copied to the drive
+        tasks: [],            // copying to the phone, going on now
+        q: {},                // what is in Uploads, counted by client and kind
         pendingApps: 0        // print-partner applications waiting on a decision
     };
 
@@ -210,6 +212,12 @@
     async function refreshBadge() {
         var items = await qAll();
         var pending = items.filter(function (i) { return i.status !== 'done'; }).length;
+        state.q = {};
+        items.forEach(function (i) {
+            var c = state.q[keyOf(i)] = state.q[keyOf(i)] || { wait: 0, done: 0, error: 0, client: i.client || i.code };
+            c[i.status === 'done' ? 'done' : i.status === 'error' ? 'error' : 'wait']++;
+        });
+        paintNow();
         var badge = document.getElementById('queue-badge');
         badge.style.display = pending ? '' : 'none';
         badge.textContent = pending;
@@ -235,6 +243,204 @@
         scan: '<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>'
     };
 
+    // ═════════════════════════════════════════════════════════════
+    //  WHAT IS GOING ON NOW: a bar above the tabs on every screen, and the
+    //  phone's own notifications. Finished uploads stay in it until opened.
+    // ═════════════════════════════════════════════════════════════
+
+    var TYPES = {
+        proof:    { name: 'Culling proofs', ready: 'Culling proofs ready' },
+        gallery:  { name: 'Gallery · full quality', ready: 'Gallery photos uploaded' },
+        preview:  { name: 'White background previews', ready: 'White background previews uploaded' },
+        original: { name: 'White background originals', ready: 'White background originals uploaded' },
+        raw:      { name: 'RAW files', ready: 'RAW files uploaded' }
+    };
+    function keyOf(i) { return i.code + '|' + (i.type || 'proof'); }
+
+    /** t: { text, client, of, code?, type? }. Move it on with t.at and t.part (0 to 1), then paintNow(). */
+    function startTask(t) {
+        t.id = startTask.n = (startTask.n || 0) + 1;
+        t.at = 0;
+        t.part = 0;
+        state.tasks.push(t);
+        TwellerWD.askNotify();
+        keepAwake();
+        paintNow();
+        return t;
+    }
+    function endTask(t) {
+        state.tasks = state.tasks.filter(function (x) { return x !== t; });
+        keepAwake();
+        paintNow();
+    }
+    function taskFor(code, type) { return state.tasks.filter(function (t) { return t.code === code && t.type === type; })[0]; }
+    function keepAwake() { TwellerWD.awake(!!(state.tasks.length || state.up || state.backup)); }
+
+    function taskText(t) { return t.text + ' ' + Math.min(t.at + 1, t.of) + ' of ' + t.of; }
+    function taskPart(t) { return t.of ? Math.min(1, (t.at + (t.part || 0)) / t.of) : 0; }
+
+    function nowRows() {
+        var rows = state.tasks.map(function (t) { return { k: 't' + t.id, title: taskText(t), sub: t.client, part: taskPart(t), pic: t.pic, go: t.go || 'queue' }; });
+        var up = state.up, b = state.backup;
+        if (up) rows.push({ k: 'up', title: up.stop === 'user' ? 'Stopping...' : 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of, sub: up.item ? (up.item.client || up.item.code) + ' · ' + TYPES[up.item.type || 'proof'].name : '', part: (up.at + (up.part || 0)) / up.of, pic: up.pic, go: 'queue' });
+        if (b) rows.push({ k: 'b', title: 'Backing up ' + Math.min(b.done + 1, b.of) + ' of ' + b.of, sub: 'SD card to the drive', part: parseInt(b.text(), 10) / 100 || 0, go: 'drive' });
+        loadJobs().filter(function (j) { return !j.seen; }).forEach(function (j) {
+            rows.push({ k: 'j' + j.id, title: TYPES[j.type].ready, sub: (j.client || j.code) + ' · ' + jobCount(j).replace(' uploaded', ''), ready: true, pic: j.pics[0], go: 'job:' + j.id, job: j });
+        });
+        if (!up) Object.keys(state.q).forEach(function (k) {
+            var q = state.q[k], type = k.split('|')[1];
+            if (q.error) rows.push({ k: 'e' + k, title: (type === 'raw' ? count(q.error, 'file') : nPhotos(q.error)) + ' did not upload', sub: q.client + ' · ' + TYPES[type].name, ready: true, bad: true, go: 'queue' });
+        });
+        return rows;
+    }
+
+    var nowBox = document.getElementById('now'), nowNodes = {}, toldAt = 0, toldLater = null;
+    function paintNow() {
+        var rows = nowRows(), root = !navStack.length && activeTabName();
+        tellPhone(rows);
+        document.querySelectorAll('[data-live]').forEach(function (n) { if (n._live) n._live(); });
+        // Uploads shows all of it on its own cards, and Drive its backup.
+        rows = rows.filter(function (r) { return !(root === 'queue' || root === 'drive' && r.k === 'b'); }).slice(0, 3);
+        var keep = {};
+        rows.forEach(function (r) {
+            var n = nowNodes[r.k];
+            if (!n) {
+                n = nowNodes[r.k] = el('<div class="now__row' + (r.ready ? ' now__row--' + (r.bad ? 'bad' : 'ready') : '') + '"><button class="now__open"><span class="now__pic"></span><span class="now__body"><span class="now__title"></span><span class="now__sub"></span>' +
+                    (r.ready ? '' : '<span class="progress"><span class="progress__bar"></span></span>') + '</span><span class="now__end">' + (r.ready ? 'Open' : '') + '</span></button>' + (r.job ? '<button class="now__x" aria-label="Dismiss">✕</button>' : '') + '</div>');
+                n.querySelector('.now__open').addEventListener('click', function () { openGo(r.go); });
+                if (r.job) n.querySelector('.now__x').addEventListener('click', function () { seenJob(r.job.id); });
+            }
+            keep[r.k] = true;
+            n.querySelector('.now__title').textContent = r.title;
+            n.querySelector('.now__sub').textContent = r.sub || '';
+            if (!r.ready) {
+                n.querySelector('.progress__bar').style.width = Math.round(r.part * 100) + '%';
+                n.querySelector('.now__end').textContent = Math.floor(r.part * 100) + '%';
+            }
+            var pic = n.querySelector('.now__pic');
+            if (pic._pic !== (r.pic || '')) { pic._pic = r.pic || ''; pic.innerHTML = r.pic ? '<img src="' + r.pic + '" alt="">' : r.bad ? '!' : r.ready ? '✓' : '<span class="now__spin"></span>'; }
+            else if (!pic.innerHTML) pic.innerHTML = r.bad ? '!' : r.ready ? '✓' : '<span class="now__spin"></span>';
+            nowBox.appendChild(n);
+        });
+        Object.keys(nowNodes).forEach(function (k) { if (!keep[k]) { nowNodes[k].remove(); delete nowNodes[k]; } });
+        document.documentElement.style.setProperty('--now-h', rows.length ? nowBox.offsetHeight + 'px' : '0px');
+    }
+    // The same in the phone's notifications, at most once a second.
+    function tellPhone(rows) {
+        var r = rows.filter(function (x) { return !x.ready; })[0], wait = 1000 - (Date.now() - toldAt);
+        clearTimeout(toldLater);
+        if (!r) { if (toldAt) { TwellerWD.unnotify(1); toldAt = 0; } return; }
+        if (wait > 0) { toldLater = setTimeout(function () { tellPhone(nowRows()); }, wait); return; }
+        toldAt = Date.now();
+        TwellerWD.notify({ id: 1, title: r.title, text: r.sub || '', done: Math.round(r.part * 100), of: 100, go: r.go });
+    }
+
+    /** From the bar or a notification to what it is about. */
+    function openGo(go) {
+        if (openOverlay) { history.back(); setTimeout(function () { openGo(go); }, 200); return; }
+        var id = /^job:(\d+)$/.exec(go), j = id && loadJobs().filter(function (x) { return x.id === +id[1]; })[0];
+        if (!j) { goToTab(go === 'drive' ? 'drive' : 'queue'); return; }
+        seenJob(j.id);
+        openJob(j);
+    }
+    function openJob(j) {
+        var s = knownClients().filter(function (c) { return c.tracking_code === j.code; })[0] || { tracking_code: j.code, client_name: j.client };
+        if (j.type === 'raw') push(function () { renderRaws(s); });
+        else if (j.type === 'preview' || j.type === 'original') push(function () { renderOriginals({ session: { tracking_code: j.code, client_name: j.client } }); });
+        else if (onClient(j.code)) focusSection(j.type === 'gallery' ? 'gallery' : 'culling');
+        else openSession(j.code, j.type === 'gallery' ? 'gallery' : 'culling');
+    }
+    function onClient(code) { var c = view.querySelector('.hero-code'); return !!c && c.textContent === code; }
+
+    // ── What was uploaded: kept on this phone, with a few small pictures ──
+
+    var jobs = null;
+    function loadJobs() {
+        if (!jobs) try { jobs = JSON.parse(localStorage.getItem('tb_jobs')) || []; } catch (e) { jobs = []; }
+        return jobs;
+    }
+    function saveJobs() {
+        jobs = loadJobs().sort(function (a, b) { return b.at - a.at; }).slice(0, 25);
+        try { localStorage.setItem('tb_jobs', JSON.stringify(jobs)); } catch (e) {}
+    }
+    function jobCount(j) {
+        var n = j.count || j.done;
+        return (j.type === 'raw' ? count(n, 'file') : nPhotos(n)) + ' uploaded' + (j.failed ? ', ' + j.failed + ' failed' : '');
+    }
+    /** The one these photos belong to: an upload in parts over a day is one job. */
+    function jobFor(code, type) { return loadJobs().filter(function (j) { return j.code === code && j.type === type && Date.now() - j.at < 43200000; })[0]; }
+    async function noteJob(item) {
+        var type = item.type || 'proof', j = jobFor(item.code, type);
+        if (!j) loadJobs().push(j = { id: Date.now(), code: item.code, client: item.client, type: type, done: 0, failed: 0, pics: [], seen: true });
+        j.done++;
+        j.at = Date.now();
+        saveJobs();
+        if (j.pics.length < 5) {
+            var pic = await smallOf(item).catch(function () { return ''; });
+            if (/^data:/.test(pic) && j.pics.length < 5) { j.pics.push(pic); saveJobs(); }
+        }
+    }
+    function seenJob(id) {
+        loadJobs().forEach(function (j) { if (j.id === id) j.seen = true; });
+        saveJobs();
+        TwellerWD.unnotify(100 + id % 1000000000);
+        paintNow();
+    }
+    /** When everything of this kind for this client is up: say so, on every screen and in the phone's notifications. */
+    async function checkReady(code, type) {
+        if (taskFor(code, type)) return;   // more is still being copied
+        var mine = (await qAll()).filter(function (i) { return keyOf(i) === code + '|' + type; }), j = jobFor(code, type);
+        var bad = mine.filter(function (i) { return i.status === 'error'; }).length;
+        if (!j || mine.some(function (i) { return i.status === 'pending'; }) || j.rang === j.done + '/' + bad) return;
+        j.rang = j.done + '/' + bad;
+        j.failed = bad;
+        j.count = type === 'raw' ? j.done : mine.length - bad;
+        j.seen = false;
+        j.told = false;
+        saveJobs();
+        paintNow();
+        TwellerWD.notify({ id: 100 + j.id % 1000000000, title: TYPES[type].ready, text: (j.client || code) + ' · ' + jobCount(j) + (type === 'proof' ? '. Tap to tell the client.' : ''), go: 'job:' + j.id });
+        if (onClient(code)) renderSession(code);
+        else if (activeTabName() === 'queue' && !navStack.length) renderQueue();
+    }
+    /** Opens the selection gallery and emails the client. Says plainly when the email did not go. */
+    async function tellClient(code) {
+        var res = await TwellerApi.markCullingReady(code), sent = res.emailed !== false;
+        for (var i of await qAll()) if (keyOf(i) === code + '|proof' && i.status === 'done') await qDelete(i.id);
+        loadJobs().forEach(function (j) { if (j.code === code && j.type === 'proof') { j.told = sent; j.seen = true; TwellerWD.unnotify(100 + j.id % 1000000000); } });
+        saveJobs();
+        await refreshBadge();
+        toast(sent ? 'Client emailed. The selection gallery is live.' : 'The selection gallery is live, but ' + (res.has_email === false ? 'there is no email address on this booking.' : 'the email could not be sent.') + ' Copy the link on their page and send it on WhatsApp.', sent ? 4000 : 9000);
+        return sent;
+    }
+
+    // ── Small pictures of what is in Uploads ─────────────────────
+
+    var smalls = new Map(), smallLine = Promise.resolve();
+    /** A small picture as a data address. One at a time: these can be full-size photos. */
+    function smallOf(item) {
+        var id = item.id || item.filename;
+        if (smalls.has(id)) return smalls.get(id);
+        var p;
+        if (item.type === 'raw') p = TwellerWD.isOpen() ? TwellerWD.thumb({ path: item.wdPath, size: item.size, name: item.filename }).ready.then(function (t) { return t.url; }) : Promise.reject(new Error('The drive is not connected.'));
+        else p = smallLine = smallLine.catch(function () {}).then(function () { return shrink(item.blob); });
+        smalls.set(id, p);
+        p.catch(function () { smalls.delete(id); });
+        if (smalls.size > 600) smalls.delete(smalls.keys().next().value);
+        return p;
+    }
+    async function shrink(blob) {
+        var url = URL.createObjectURL(blob), im = new Image();
+        try {
+            await new Promise(function (yes, no) { im.onload = yes; im.onerror = no; im.src = url; });
+            var k = 200 / Math.min(im.naturalWidth, im.naturalHeight), c = document.createElement('canvas');
+            c.width = Math.round(im.naturalWidth * k);
+            c.height = Math.round(im.naturalHeight * k);
+            c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+            return c.toDataURL('image/jpeg', 0.6);
+        } finally { im.src = ''; URL.revokeObjectURL(url); }
+    }
+
     // ── Navigation (tab roots + pushed sub-screens) ──────────────
 
     var navStack = [];
@@ -250,6 +456,7 @@
         setActiveTab(name);
         ({ home: renderHome, clients: renderClients, drive: renderDrive, prints: renderPrints, queue: renderQueue, settings: renderSettings })[name]();
         window.scrollTo(0, 0);
+        paintNow();
     }
 
     // While a tab switch is still taking the old screens off, what was tapped next waits for it.
@@ -266,6 +473,7 @@
         history.pushState({ depth: navStack.length }, '');
         renderFn();
         window.scrollTo(0, 0);
+        paintNow();
     }
 
     function currentScreen() {
@@ -280,6 +488,7 @@
             var s = currentScreen();
             if (s) s(); else renderRoot(activeTabName());
             window.scrollTo(0, 0);
+            paintNow();
         }
     });
 
@@ -1201,7 +1410,7 @@
         }
     }
 
-    /** Full-screen photos, swipe left and right. Items: { url, thumb_url, label? }, or { file, label } from the drive. */
+    /** Full-screen photos, swipe left and right. Items: { url, thumb_url, label? }, { blob, label } on this phone, or { file, label } from the drive. */
     function openViewer(items, start, fromDrive) {
         var close = overlay(
             '<div class="viewer" role="dialog" aria-label="Photos"><div class="viewer__bar"><span class="viewer__n"></span><button class="viewer__x" aria-label="Close">✕</button></div>' +
@@ -1216,9 +1425,11 @@
             n.textContent = (items[i].label ? items[i].label + ' · ' : '') + (i + 1) + ' of ' + items.length;
             if (fromDrive) return showDrive(i);
             // This photo and its neighbours: the thumbnail at once, full quality over it.
+            slides.forEach(function (img, k) { if (img._blob && Math.abs(k - i) > 2) { URL.revokeObjectURL(img._blob); img._blob = null; img._on = false; img.removeAttribute('src'); } });
             [i, i + 1, i - 1].forEach(function (k) {
                 if (!slides[k] || slides[k]._on) return;
                 slides[k]._on = true;
+                if (items[k].blob) { slides[k].src = slides[k]._blob = URL.createObjectURL(items[k].blob); return; }
                 slides[k].src = items[k].thumb_url || items[k].url;
                 var full = new Image();
                 full.onload = function () { slides[k].src = full.src; };
@@ -1249,6 +1460,7 @@
             }
         }
         function small(img, f) { img._full = false; TwellerWD.thumb(f).ready.then(function (p) { if (!img._full) img.src = p.url; }, function () {}); }
+        close.gone = function () { slides.forEach(function (img) { if (img._blob) URL.revokeObjectURL(img._blob); }); };
         if (fromDrive) {
             close.gone = function () { slides.forEach(function (img) { if (img._done) img._done(); }); };
             var keep = box.querySelector('.viewer__foot button');
@@ -1361,6 +1573,107 @@
         }
     }
 
+    /** What this phone is doing for a client right now: { text, part }, or null. */
+    function doingFor(code, type) {
+        var task = taskFor(code, type), up = state.up, q = state.q[code + '|' + type];
+        if (task) return { text: taskText(task), part: taskPart(task) };
+        if (!q || !q.wait && !q.error) return null;
+        var all = q.wait + q.done + q.error;
+        if (up && up.item && keyOf(up.item) === code + '|' + type) return { text: 'Uploading ' + Math.min(q.done + 1, all) + ' of ' + all, part: (q.done + (up.part || 0)) / all };
+        return { text: q.error && !q.wait ? q.error + ' did not upload' : (q.wait + q.error) + ' waiting to upload', part: q.done / all };
+    }
+    /** Keeps a box on the client's page showing it as it goes on. */
+    function live(box, code, type, otherwise) {
+        box.setAttribute('data-live', '');
+        box._live = function () {
+            var now = doingFor(code, type);
+            box.classList.toggle('action--live', !!now);
+            box.querySelector('.action__sub').textContent = now ? now.text : otherwise;
+            box.querySelector('.progress').hidden = !now;
+            if (now) box.querySelector('.progress__bar').style.width = Math.round(now.part * 100) + '%';
+        };
+        box._live();
+    }
+    function cullingLine(c) {
+        if (!c || !c.proof_count) return 'Watermarked proofs for selection';
+        return c.submitted ? c.selection_count + ' picked of ' + c.proof_count : c.proof_count + ' uploaded · ' + (c.ready ? 'client choosing' : 'client not told yet');
+    }
+
+    /** The culling job: how far it is, the photos, and what to do next. */
+    function buildCulling(d, code) {
+        var c = d.culling, s = d.session, picks = d.selections || [];
+        var card = el('<div class="card" id="sec-culling"><div class="card__title">Photo selection (culling)</div></div>');
+        if (!c || !c.proof_count) {
+            card.appendChild(el('<p class="empty" style="padding:10px 0;">No proofs yet.<br>Use <strong>Upload for Culling</strong> above to start.</p>'));
+            return card;
+        }
+        function at(v) { return /^\d{4}-/.test(String(v || '')) ? fmtStamp(String(v)) : ''; }
+        var far = c.submitted ? 4 : c.ready ? 2 : 1;
+        var steps = [['Uploaded', c.proof_count + ' photos'], ['Client told', c.ready ? at(c.ready) : ''], ['Choosing', far === 2 ? 'Now' : ''], ['Picks in', c.submitted ? picks.length + ' photos' : '']];
+        card.appendChild(el('<ol class="steps">' + steps.map(function (x, i) { return '<li class="' + (i < far ? 'is-done' : i === far ? 'is-now' : '') + '"><strong>' + x[0] + '</strong><span>' + esc(x[1]) + '</span></li>'; }).join('') + '</ol>'));
+        if ((c.preview || []).length) {
+            var rest = c.proof_count - c.preview.length;
+            var row = el('<button class="job__pics" aria-label="See all culling photos">' + c.preview.map(function (p, i) {
+                return '<span class="job__p"><span class="job__img"><img src="' + esc(p.thumb) + '" loading="lazy" alt=""></span>' + (rest > 0 && i === c.preview.length - 1 ? '<span class="job__rest">+' + rest + '</span>' : '') + '</span>';
+            }).join('') + '</button>');
+            row.addEventListener('click', function () { push(function () { renderProofs(code, s.client_name); }); });
+            card.appendChild(row);
+        }
+        function button(label, cls, fn) {
+            var b = el('<button class="btn btn--sm ' + cls + '" style="margin:12px 8px 0 0;">' + label + '</button>');
+            b.addEventListener('click', function () { fn(b); });
+            card.appendChild(b);
+        }
+        if (c.submitted) {
+            card.appendChild(el('<p class="hint" style="margin-bottom:0;">Sent their picks ' + esc(at(c.submitted)) + '.</p>'));
+            if (picks.length && (!d.raws || d.raws.ready < d.raws.picked)) button('Upload the RAWs of the picks', '', function () { push(function () { renderRaws(s); }); });
+        } else if (!c.ready) {
+            button(ICONS.mail + ' Tell the client they can choose', 'btn--dark', async function (b) {
+                b.disabled = true;
+                try { await tellClient(code); renderSession(code); }
+                catch (e) { b.disabled = false; toast('Could not do that: ' + e.message, 5000); }
+            });
+        }
+        if (d.links && d.links.culling) {
+            button('Copy the client’s link', 'btn--ghost', function () { copyText(d.links.culling, 'Link copied. Paste it in WhatsApp or an email.'); });
+            button('Open selection portal ' + ICONS.link, 'btn--ghost', function () { openExternal(d.links.culling); });
+        }
+        return card;
+    }
+
+    /** Every culling photo of a client that is online, with their picks marked. */
+    async function renderProofs(code, who) {
+        var mine = currentScreen(), only = false;
+        view.innerHTML = '';
+        var screen = el('<div class="screen"></div>'), wrap = el('<div class="wrap"><div class="skeleton" style="height:220px;"></div></div>');
+        screen.appendChild(topbar('Culling photos — ' + who));
+        screen.appendChild(wrap);
+        view.appendChild(screen);
+        var list;
+        try { list = (await TwellerApi.fetchProofs(code)).proofs; } catch (e) {
+            if (currentScreen() === mine) wrap.innerHTML = '<div class="card"><p class="empty">' + (/HTTP 404|No route/i.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.96.0 or later.' : 'Could not load the photos.<br>' + esc(e.message)) + '</p></div>';
+            return;
+        }
+        if (currentScreen() !== mine) return;
+        var picked = list.filter(function (p) { return p.selected; });
+        (function draw() {
+            var show = only ? picked : list;
+            wrap.innerHTML = '';
+            if (picked.length) {
+                var seg = el('<div class="seg"><button class="seg__opt' + (only ? '' : ' seg__opt--on') + '">All · ' + list.length + '</button><button class="seg__opt' + (only ? ' seg__opt--on' : '') + '">Picked · ' + picked.length + '</button></div>');
+                [].forEach.call(seg.children, function (b, i) { b.addEventListener('click', function () { only = !!i; draw(); }); });
+                wrap.appendChild(seg);
+            } else wrap.appendChild(el('<p class="hint">' + nPhotos(list.length) + ' online. Nothing picked yet.</p>'));
+            var grid = el('<div class="job__pics job__pics--big"></div>');
+            show.forEach(function (p, i) {
+                var t = el('<button class="job__p' + (p.selected ? ' job__p--picked' : '') + '" aria-label="' + esc(p.filename) + '"><span class="job__img"><img src="' + esc(p.thumb_url) + '" loading="lazy" alt=""></span><span class="job__st">' + (p.selected ? '★' : '') + '</span></button>');
+                t.addEventListener('click', function () { openViewer(show.map(function (x) { return { url: x.url, thumb_url: x.thumb_url, label: x.filename }; }), i); });
+                grid.appendChild(t);
+            });
+            wrap.appendChild(grid);
+        })();
+    }
+
     function paintSession(d, code) {
         var s = d.session;
         var screen = el('<div class="screen"></div>');
@@ -1418,12 +1731,12 @@
                 '<button class="action" id="act-cull">' +
                     '<span class="action__icon action__icon--gold">' + ICONS.filter + '</span>' +
                     '<div class="action__name">Upload for Culling</div>' +
-                    '<div class="action__sub">Watermarked proofs for selection</div>' +
+                    '<div class="action__sub"></div><div class="progress" hidden><div class="progress__bar"></div></div>' +
                 '</button>' +
                 '<button class="action" id="act-deliver">' +
                     '<span class="action__icon action__icon--dark">' + ICONS.gallery + '</span>' +
                     '<div class="action__name">Upload to Gallery</div>' +
-                    '<div class="action__sub">Finished photos · full quality</div>' +
+                    '<div class="action__sub"></div><div class="progress" hidden><div class="progress__bar"></div></div>' +
                 '</button>' +
                 '<button class="action action--wide" id="act-originals">' +
                     '<span class="action__icon action__icon--white">' + ICONS.gallery + '</span>' +
@@ -1450,8 +1763,12 @@
         else actions.querySelector('#act-originals').addEventListener('click', function () {
             push(function () { renderOriginals(d); });
         });
+        live(actions.querySelector('#act-cull'), code, 'proof', cullingLine(d.culling));
+        live(actions.querySelector('#act-deliver'), code, 'gallery', d.gallery && d.gallery.photo_count ? nPhotos(d.gallery.photo_count) + ' · ' + (s.current_stage === 'delivered' ? 'delivered' : 'not sent yet') : 'Finished photos · full quality');
         wrap.appendChild(actions);
         var uploads = actions;
+        var cul = buildCulling(d, code), hasProofs = d.culling && d.culling.proof_count > 0;
+        if (hasProofs) wrap.appendChild(cul);
 
         if (d.shoot) wrap.appendChild(buildShootCard(d));
 
@@ -1602,59 +1919,7 @@
         wrap.appendChild(pay);
 
         // Culling status
-        var cul = el('<div class="card" id="sec-culling"><div class="card__title">Photo selection (culling)</div></div>');
-        if (d.culling && d.culling.enabled) {
-            cul.appendChild(el(
-                '<div class="kv"><span class="kv__k">Proofs online</span><span class="kv__v">' + (d.culling.proof_count || 0) + '</span></div>'
-            ));
-            if (d.culling.submitted) {
-                cul.appendChild(el(
-                    '<div class="kv"><span class="kv__k">Client selected</span><span class="kv__v">' +
-                    (d.selections || []).length + ' photos · ' + esc(fmtStamp(String(d.culling.submitted))) + '</span></div>'
-                ));
-                if ((d.selections || []).length) {
-                    var rawBtn = el('<button class="btn btn--sm" style="margin-top:12px;">Upload the RAWs of the picks</button>');
-                    rawBtn.addEventListener('click', function () { push(function () { renderRaws(s); }); });
-                    if (!d.raws || d.raws.ready < d.raws.picked) cul.appendChild(rawBtn);
-                    var selBtn = el('<button class="btn btn--sm btn--ghost" style="margin-top:12px;">View selected filenames</button>');
-                    var selList = el('<div style="display:none; margin-top:10px; font-size:12.5px; color:var(--ink-2); line-height:1.8;"></div>');
-                    selList.innerHTML = d.selections.map(function (x) {
-                        return (x.star >= 2 ? '★★ ' : '★ ') + esc(x.filename);
-                    }).join('<br>');
-                    selBtn.addEventListener('click', function () {
-                        var show = selList.style.display === 'none';
-                        selList.style.display = show ? 'block' : 'none';
-                        selBtn.textContent = show ? 'Hide selected filenames' : 'View selected filenames';
-                    });
-                    cul.appendChild(selBtn);
-                    cul.appendChild(selList);
-                }
-            } else if (d.culling.ready) {
-                cul.appendChild(el('<p class="hint" style="margin-bottom:0;">Gallery is live — waiting on the client\'s picks.</p>'));
-            } else if (d.culling.proof_count > 0) {
-                var notifyBtn = el('<button class="btn btn--dark btn--sm" style="margin-top:12px;">✉ Notify client — proofs are ready</button>');
-                notifyBtn.addEventListener('click', async function () {
-                    notifyBtn.disabled = true;
-                    try {
-                        await TwellerApi.markCullingReady(code);
-                        toast('Client notified — selection gallery is live.');
-                        renderSession(code);
-                    } catch (e) {
-                        notifyBtn.disabled = false;
-                        toast('Could not notify: ' + e.message, 5000);
-                    }
-                });
-                cul.appendChild(notifyBtn);
-            }
-            if (d.links && d.links.culling) {
-                var openCul = el('<button class="btn btn--sm btn--ghost" style="margin-top:8px;">Open selection portal ' + ICONS.link + '</button>');
-                openCul.addEventListener('click', function () { openExternal(d.links.culling); });
-                cul.appendChild(openCul);
-            }
-        } else {
-            cul.appendChild(el('<p class="empty" style="padding:10px 0;">No proofs yet.<br>Use <strong>Upload for Culling</strong> above to start.</p>'));
-        }
-        wrap.appendChild(cul);
+        if (!hasProofs) wrap.appendChild(cul);
 
         // Gallery status
         var gal = el('<div class="card" id="sec-gallery"><div class="card__title">Delivery gallery</div></div>');
@@ -2360,6 +2625,7 @@
         function paint() {
             if (Date.now() - last < 250) return;
             last = Date.now();
+            paintNow();
             document.querySelectorAll('.sdcard__save').forEach(function (b) { if (b._state) b._state(); });
             document.querySelectorAll('.dprog').forEach(function (p) {
                 p.hidden = false;
@@ -2368,7 +2634,7 @@
             });
         }
         paint();
-        TwellerWD.awake(true);
+        keepAwake();
         try {
             var left = await notBackedUp(files, l);
             up.of = left.length;
@@ -2391,7 +2657,8 @@
             await Promise.all([worker(), worker()]);
         } catch (e) { problem = e; }
         state.backup = null;
-        if (!state.up) TwellerWD.awake(false);
+        keepAwake();
+        paintNow();
         var rest = up.of - ok;
         toast(problem ? (ok ? count(ok, 'file') + ' backed up, then it stopped. ' : 'The backup did not start. ') + (problem.code === 'lost' ? 'Lost the drive. ' : problem.message + ' ') + (ok ? 'Tap Back up to carry on.' : '')
             : up.stop && rest ? count(ok, 'file') + ' backed up, ' + rest + ' left.'
@@ -2826,16 +3093,21 @@
         btn._busy = true;
         btn.disabled = true;
         if (capPlugin('Filesystem')) try { await capPlugin('Filesystem').requestPermissions(); } catch (e) {}
+        var task = startTask({ text: 'Saving to this phone', client: files.length > 1 ? 'From the drive' : files[0].name, of: files.length, go: 'drive' });
         try {
             for (; done < files.length; done++) {
+                task.at = done;
+                task.part = 0;
+                paintNow();
                 var n = files.length > 1 ? (done + 1) + ' of ' + files.length : '';
                 btn.textContent = 'Saving ' + (n || '...');
-                where = await TwellerWD.save(files[done], function (p) { btn.textContent = 'Saving ' + (n ? n + ' · ' : '') + Math.round(p * 100) + '%'; });
+                where = await TwellerWD.save(files[done], function (p) { btn.textContent = 'Saving ' + (n ? n + ' · ' : '') + Math.round(p * 100) + '%'; task.part = p; paintNow(); });
             }
             toast((done === 1 ? files[0].name + ' is' : done + ' files are') + ' on your phone, in ' + where + '.', 5000);
         } catch (e) {
             toast((done ? done + ' saved, then it stopped. ' : 'Could not save. ') + (/ENOSPC|No space/i.test(e.message) ? 'Your phone is out of space.' : e.message), 6000);
         }
+        endTask(task);
         btn._busy = false;
         btn.disabled = false;
         btn.textContent = label;
@@ -2999,8 +3271,16 @@
 
     async function queueProofGroup(group, btn, session, next) {
         var code = session.tracking_code;
+        if (taskFor(code, 'proof')) { toast('Photos of ' + session.client_name + ' are being copied already. Wait for those first.', 5000); return; }
         btn.disabled = true;
         next.innerHTML = '';
+        var task = startTask({ text: 'Copying to this phone', client: session.client_name, of: group.items.length, code: code, type: 'proof' });
+        function step(i, part) {
+            task.at = i;
+            task.part = part;
+            btn.textContent = taskText(task) + (part ? ' · ' + Math.floor(part * 100) + '%' : '');
+            paintNow();
+        }
 
         // The drive's Wi-Fi has no internet, so the website may be out of reach.
         // Then the check for photos it already has is made when they upload.
@@ -3012,7 +3292,7 @@
         var added = 0, skipped = 0, failed = 0, problem = null;
         for (var i = 0; i < group.items.length; i++) {
             var item = group.items[i];
-            btn.textContent = 'Copying to this phone ' + (i + 1) + ' of ' + group.items.length;
+            step(i, 0);
 
             // A RAW on its own: the camera's large picture inside it, under the same name
             var name = item.raw ? item.name.replace(/\.[^.]+$/, '.JPG') : item.name;
@@ -3020,7 +3300,7 @@
 
             var source;
             try {
-                source = item.file || await (item.raw ? TwellerWD.fetchRaw : TwellerWD.fetchFile)(item.wdPath);
+                source = item.file || await (item.raw ? TwellerWD.fetchRaw : TwellerWD.fetchFile)(item.wdPath, step.bind(null, i));
             } catch (e) {
                 failed++;
                 problem = e;
@@ -3028,8 +3308,10 @@
                 continue;
             }
 
-            var proof = await TwellerApi.resizeForProof(source);
-            await qPut({
+            var proof;
+            try { proof = await TwellerApi.resizeForProof(source); }
+            catch (e) { failed++; problem = new Error(item.name + ' could not be opened.'); continue; }
+            var fresh = {
                 type: 'proof',
                 code: code,
                 client: session.client_name,
@@ -3041,16 +3323,28 @@
                 unchecked: unchecked,
                 auto: fromDrive || unchecked,
                 addedAt: Date.now()
-            });
+            };
+            try { fresh.id = await qPut(fresh); }
+            catch (e) {   // no use trying the rest
+                failed += group.items.length - i;
+                problem = new Error('This phone could not keep more photos. It may be out of space.');
+                break;
+            }
             added++;
+            await refreshBadge();
+            intoCard(fresh);
+            smallOf(fresh).then(function (u) { task.pic = u; }, function () {});
         }
 
-        refreshBadge();
-        if (!btn.isConnected) toast((added ? nPhotos(added) + ' from ' + session.client_name + ' added to Uploads.' : '') + (failed ? ' ' + failed + ' could not be read from the drive.' : ''), 5000);
+        endTask(task);
+        await refreshBadge();
+        if (atQueue()) renderQueue();
+        checkReady(code, 'proof');
+        if (!btn.isConnected) toast((added ? nPhotos(added) + ' from ' + session.client_name + ' added to Uploads.' : '') + (failed ? ' ' + failed + ' could not be copied. ' + problem.message : ''), 5000);
         if (failed) {
             btn.disabled = false;
             btn.textContent = 'Get the other ' + failed;
-            next.appendChild(el('<p class="hint">' + added + ' are on this phone. ' + failed + ' could not be read from the drive. ' + esc(problem.message) + '</p>'));
+            next.appendChild(el('<p class="hint">' + added + ' are on this phone. ' + failed + ' could not be copied. ' + esc(problem.message) + '</p>'));
             autoSend();
             return;
         }
@@ -3062,7 +3356,7 @@
         if (way === 'none') {
             next.appendChild(el('<p class="hint">' + (added === 1 ? 'It is' : 'They are') + ' saved on this phone, so you can leave the drive. With no internet here, ' + (added === 1 ? 'it uploads' : 'they upload') + ' when you are back on your normal Wi-Fi and open the app.' + (skipped ? ' ' + skipped + ' were already there.' : '') + '</p>'));
         } else if (way === 'wifi' && (fromDrive || unchecked)) {
-            next.appendChild(el('<p class="hint">Uploading now. You can follow it in Uploads.</p>'));
+            next.appendChild(el('<p class="hint">Uploading now. The bar below shows how far it is, on every screen.</p>'));
             autoSend();
         } else {
             var go = el('<button class="btn btn--dark btn--sm">' + (way === 'cellular' ? 'Upload now on mobile data' : 'Open Uploads') + '</button>');
@@ -3136,15 +3430,17 @@
     /** Into Uploads. Returns how many were added. */
     async function queueRaws(session, files, step) {
         var waiting = (await qAll()).filter(function (i) { return i.type === 'raw' && i.code === session.tracking_code && i.status !== 'done'; }).map(function (i) { return i.filename + i.size + i.taken; });
-        var added = 0;
-        for (var i = 0; i < files.length; i++) {
+        var added = 0, task = startTask({ text: 'Adding RAW', client: session.client_name, of: files.length, code: session.tracking_code, type: 'raw' });
+        try { for (var i = 0; i < files.length; i++) {
             var f = files[i];
+            task.at = i;
+            paintNow();
             if (step) step(i + 1);
             var t = rawTime((await TwellerWD.thumb(f).ready.catch(function (e) { if (TwellerWD.gone(e)) throw e; return {}; })).taken);
             if (waiting.indexOf(f.name + f.size + t) !== -1) continue;
             await qPut({ type: 'raw', code: session.tracking_code, client: session.client_name, day: session.session_date, filename: f.name, wdPath: f.path, size: f.size, taken: t, status: 'pending', auto: true, addedAt: Date.now() });
             added++;
-        }
+        } } finally { endTask(task); }
         refreshBadge();
         return added;
     }
@@ -3356,8 +3652,11 @@
             var totalBytes = fresh.reduce(function (a, f) { return a + f.size; }, 0);
 
             // Queue immediately — the photos survive app restarts and navigation
-            for (var i = 0; i < fresh.length; i++) {
+            var task = fresh.length && startTask({ text: 'Adding to Uploads', client: s.client_name, of: fresh.length, code: s.tracking_code, type: 'gallery' });
+            try { for (var i = 0; i < fresh.length; i++) {
                 pickBtn.textContent = 'Saving to queue ' + (i + 1) + '/' + fresh.length + '…';
+                task.at = i;
+                paintNow();
                 await qPut({
                     type: 'gallery',
                     code: s.tracking_code,
@@ -3368,7 +3667,12 @@
                     status: 'pending',
                     addedAt: Date.now()
                 });
+            } } catch (e) {
+                toast('Only ' + i + ' of ' + fresh.length + ' were added. This phone may be out of space.', 7000);
+                fresh = fresh.slice(0, i);
+                totalBytes = fresh.reduce(function (a, f) { return a + f.size; }, 0);
             }
+            if (task) endTask(task);
             pickBtn.disabled = false;
             pickBtn.innerHTML = ICONS.gallery + ' Pick more photos';
             refreshBadge();
@@ -5842,8 +6146,12 @@
     //  UPLOADS — persistent queue
     // ═════════════════════════════════════════════════════════════
 
+    var cards = {}, drawing = 0;
+    function atQueue() { return activeTabName() === 'queue' && !navStack.length; }
+
     async function renderQueue() {
-        view.innerHTML =
+        var mine = ++drawing, again = view.querySelector('.qscreen');
+        if (!again) view.innerHTML =
             '<div class="screen">' +
                 '<header class="hdr"><div class="hdr__kicker">Tweller Studios</div><div class="hdr__title">Uploads</div></header>' +
                 '<div class="wrap"><div class="skeleton"></div></div>' +
@@ -5859,15 +6167,23 @@
         var proofBytes = pending.filter(function (i) { return !isFullSize(i); }).reduce(function (a, i) { return a + (i.size || 0); }, 0);
         var galleryBytes = pending.filter(isFullSize).reduce(function (a, i) { return a + (i.size || 0); }, 0);
         var conn = await connectionType();
+        if (mine !== drawing || !atQueue()) return;
 
-        var screen = el('<div class="screen"></div>');
+        var screen = el('<div class="screen qscreen"></div>');
         screen.appendChild(el(
             '<header class="hdr"><div class="hdr__kicker">Tweller Studios</div><div class="hdr__title">Uploads</div></header>'
         ));
         var wrap = el('<div class="wrap"></div>');
         screen.appendChild(wrap);
 
-        if (!items.length) {
+        // Group items by session + type
+        var groups = {};
+        items.forEach(function (i) { (groups[keyOf(i)] = groups[keyOf(i)] || []).push(i); });
+        state.tasks.forEach(function (t) { if (t.code && !groups[t.code + '|' + t.type]) groups[t.code + '|' + t.type] = []; });
+        var before = loadJobs().filter(function (j) { return !groups[j.code + '|' + j.type]; });
+        cards = {};
+
+        if (!Object.keys(groups).length && !before.length) {
             wrap.appendChild(el(
                 '<div class="card"><p class="empty">Nothing queued.<br>Choose photos in <strong>Drive</strong>, or open a client and use <strong>Upload for Culling</strong> or <strong>Upload to Gallery</strong>.</p></div>'
             ));
@@ -5880,7 +6196,7 @@
             : conn === 'cellular' ? 'mobile data' + (state.deadWifi ? ', because this Wi-Fi has no internet' : '')
             : conn === 'none' ? (state.deadWifi ? 'this Wi-Fi has no internet and mobile data is off' : 'no internet') : 'unknown';
         var waits = pending.filter(function (i) { return i.auto; }).length;
-        wrap.appendChild(el(
+        if (pending.length || raws.length) wrap.appendChild(el(
             '<div class="q-summary">' +
                 (pending.length || !raws.length ? '<strong>' + pending.length + '</strong> files waiting · exactly <strong>' + fmtMB(proofBytes + galleryBytes) + '</strong>' : '') +
                 (proofBytes && galleryBytes ? '<br>' + fmtMB(proofBytes) + ' proofs and previews · ' + fmtMB(galleryBytes) + ' full quality' : '') +
@@ -5891,37 +6207,15 @@
             '</div>'
         ));
 
-        // Group items by session + type
-        var groups = {};
-        items.forEach(function (i) {
-            var key = i.code + '|' + (i.type || 'proof');
-            (groups[key] = groups[key] || []).push(i);
-        });
-
-        var listCard = el('<div class="card"><div class="progress"><div class="progress__bar" id="q-bar"></div></div></div>');
-        Object.keys(groups).forEach(function (key) {
-            var arr = groups[key];
-            var first = arr[0];
-            var typeLabel = { gallery: 'Gallery · full quality', preview: 'White background previews', original: 'White background originals · full quality', raw: 'RAW files' }[first.type] || 'Culling proofs';
-            listCard.appendChild(el(
-                '<div class="card__title" style="margin:10px 0 4px;">' + esc(first.client || first.code) +
-                ' — ' + esc(typeLabel) + ' (' + arr.length + ')</div>'
-            ));
-            arr.slice(0, 150).forEach(function (i) {
-                listCard.appendChild(el(
-                    '<div class="q-item">' +
-                        '<span class="q-item__name">' + esc(i.filename) + '<br><span class="q-item__size">' + fmtMB(i.size || 0) + '</span>' +
-                            (i.status === 'error' && i.error ? '<br><span class="q-item__err">' + esc(i.error) + '</span>' : '') + '</span>' +
-                        '<span class="q-item__st q-item__st--' + i.status + '" id="q-' + i.id + '">' + i.status.toUpperCase() + '</span>' +
-                    '</div>'
-                ));
-            });
-        });
         if (pending.length) {
             var startBtn = el('<button class="btn" id="q-start">Upload ' + pending.length + ' files now</button>');
             startBtn.addEventListener('click', async function () {
                 if (state.up) stopUp();
-                else startUpload(pending, await connectionType(), proofBytes + galleryBytes);
+                else {
+                    // More may have been copied since this was drawn
+                    var wait = (await qAll()).filter(function (i) { return i.status !== 'done' && i.type !== 'raw'; });
+                    startUpload(wait, await connectionType(), bytes(wait));
+                }
             });
             wrap.appendChild(startBtn);
         }
@@ -5934,42 +6228,53 @@
             if (!state.up || !pending.length) wrap.appendChild(rawBtn);
         }
 
+        // One card for each client's upload: what is going on first, then what waits, then what is done.
+        function rank(key) {
+            var code = key.split('|')[0], type = key.split('|')[1];
+            if (state.up && state.up.item && keyOf(state.up.item) === key) return 0;
+            if (taskFor(code, type)) return 1;
+            return groups[key].some(function (i) { return i.status !== 'done'; }) ? 2 : 3;
+        }
+        Object.keys(groups).sort(function (a, b) { return rank(a) - rank(b); }).forEach(function (key) {
+            cards[key] = jobCard(key, groups[key]);
+            wrap.appendChild(cards[key]);
+        });
+
         // What comes next, for each client whose photos are all up
         function finished(type, make) {
             Object.keys(groups).forEach(function (key) {
-                var arr = groups[key];
-                if (key.split('|')[1] === type && arr.every(function (i) { return i.status === 'done'; })) make(arr, arr[0].code, arr[0].client || 'client');
+                var arr = groups[key], code = key.split('|')[0];
+                if (key.split('|')[1] === type && arr.length && !taskFor(code, type) && arr.every(function (i) { return i.status === 'done'; })) make(arr, code, arr[0].client || 'client', cards[key]);
             });
         }
         async function clear(arr) {
             for (var i of arr) await qDelete(i.id);
-            refreshBadge();
+            await refreshBadge();
         }
 
-        finished('proof', function (arr, code, who) {
-            var readyBtn = el('<button class="btn btn--dark">✉ Notify ' + esc(who) + ' — proofs ready to choose</button>');
+        finished('proof', function (arr, code, who, card) {
+            var readyBtn = el('<button class="btn btn--dark">✉ Email ' + esc(who) + ': proofs ready to choose</button>');
             readyBtn.addEventListener('click', async function () {
                 readyBtn.disabled = true;
                 readyBtn.textContent = 'Sending...';
                 try {
-                    await TwellerApi.markCullingReady(code);
-                    readyBtn.textContent = '✓ ' + who + ' notified — selection gallery live';
-                    await clear(arr);
+                    await tellClient(code);
+                    if (atQueue()) renderQueue();
                 } catch (e) {
                     readyBtn.disabled = false;
                     readyBtn.textContent = 'Retry: notify ' + who;
                     toast('Could not mark ready: ' + e.message, 5000);
                 }
             });
-            wrap.appendChild(readyBtn);
+            card.appendChild(readyBtn);
         });
 
-        finished('gallery', function (arr, code, who) {
+        finished('gallery', function (arr, code, who, card) {
             var viewBtn = el('<button class="btn btn--ghost">' + ICONS.gallery + ' View ' + esc(who) + '’s gallery before sending</button>');
             viewBtn.addEventListener('click', function () {
                 push(function () { renderGalleryManage(code, arr[0].client || 'Gallery'); });
             });
-            wrap.appendChild(viewBtn);
+            card.appendChild(viewBtn);
 
             var delivBtn = el('<button class="btn btn--dark">✉ Mark delivered — send ' + esc(who) + ' the gallery</button>');
             delivBtn.addEventListener('click', async function () {
@@ -5978,15 +6283,18 @@
                 delivBtn.textContent = 'Sending...';
                 try {
                     await TwellerApi.advanceStage(code, 'delivered', 'Delivered from mobile app');
-                    delivBtn.textContent = '✓ Delivered — ' + who + ' emailed';
+                    loadJobs().forEach(function (j) { if (j.code === code && j.type === 'gallery') { j.told = j.seen = true; } });
+                    saveJobs();
                     await clear(arr);
+                    toast('Delivered. ' + who + ' has the gallery.');
+                    if (atQueue()) renderQueue();
                 } catch (e) {
                     delivBtn.disabled = false;
                     delivBtn.textContent = 'Retry: mark delivered';
                     toast('Could not mark delivered: ' + e.message, 5000);
                 }
             });
-            wrap.appendChild(delivBtn);
+            card.appendChild(delivBtn);
         });
 
         // White background sets: back to each client's set once their photos are up
@@ -5995,17 +6303,20 @@
             if (i.type === 'preview' || i.type === 'original') (sets[i.code] = sets[i.code] || []).push(i);
         });
         Object.keys(sets).forEach(function (code) {
-            if (sets[code].some(function (i) { return i.status !== 'done'; })) return;
+            if (taskFor(code, 'preview') || taskFor(code, 'original') || sets[code].some(function (i) { return i.status !== 'done'; })) return;
             var b = el('<button class="btn btn--dark">Open ' + esc(sets[code][0].client || 'client') + '’s white background set</button>');
             b.addEventListener('click', async function () {
                 for (var i = 0; i < sets[code].length; i++) await qDelete(sets[code][i].id);
                 refreshBadge();
                 push(function () { renderOriginals({ session: { tracking_code: code, client_name: sets[code][0].client } }); });
             });
-            wrap.appendChild(b);
+            cards[keyOf(sets[code][0])].appendChild(b);
         });
 
-        wrap.appendChild(listCard);
+        if (before.length) {
+            wrap.appendChild(el('<div class="card__title job-label">Uploaded before</div>'));
+            before.forEach(function (j) { wrap.appendChild(pastCard(j)); });
+        }
         var clearBtn = el('<button class="btn btn--danger">Clear queue</button>');
         clearBtn.addEventListener('click', async function () {
             if (!confirm('Remove everything from the queue? Files already uploaded stay on the website.')) return;
@@ -6013,11 +6324,97 @@
             refreshBadge();
             renderQueue();
         });
-        if (!state.up) wrap.appendChild(clearBtn);
+        if (!state.up && !state.tasks.length && items.length) wrap.appendChild(clearBtn);
 
+        var y = window.scrollY;
         view.innerHTML = '';
         view.appendChild(screen);
+        if (again) window.scrollTo(0, y);
+        Object.keys(cards).forEach(function (k) { cards[k]._look(); });
         if (state.up) paintUp();
+    }
+
+    /** One client's upload, with its photos. Tap one to open it. */
+    function jobCard(key, items) {
+        var code = key.split('|')[0], type = key.split('|')[1], raw = type === 'raw', all = false, FEW = 9;
+        var who = (items[0] || taskFor(code, type) || {}).client || code;
+        var card = el('<div class="card job"><div class="job__head"><span class="avatar">' + esc(initials(who)) + '</span><span class="job__who"><span class="row__name">' + esc(who) + '</span><span class="row__meta">' + esc(TYPES[type].name) + '</span></span><span class="pill"></span></div>' +
+            '<div class="progress"><div class="progress__bar"></div></div><p class="job__line"></p><div class="job__pics"></div><p class="q-item__err" hidden></p></div>');
+        var grid = card.querySelector('.job__pics'), more = el('<button class="job__p job__more"></button>'), byId = {};
+        var eye = new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) { eye.unobserve(e.target); fill(e.target); } }); }, { rootMargin: '200px 0px' });
+        function fill(t) { smallOf(t._item).then(function (u) { t.querySelector('.job__img').innerHTML = '<img src="' + u + '" alt="">'; }, function () {}); }
+        function tile(i) {
+            var t = byId[i.id] = el('<button class="job__p" aria-label="' + esc(i.filename) + '"><span class="job__img">' + ICONS.gallery + '</span><span class="job__st"></span></button>');
+            t._item = i;
+            t.addEventListener('click', function () { openQueued(items, items.indexOf(t._item)); });
+            grid.insertBefore(t, more.parentNode === grid ? more : null);
+            mark(t);
+            if (card.isConnected) eye.observe(t);
+        }
+        function mark(t) {
+            var i = t._item, now = state.up && state.up.item && state.up.item.id === i.id && i.status === 'pending';
+            t.className = 'job__p job__p--' + (now ? 'now' : i.status);
+            t.querySelector('.job__st').textContent = now ? '' : i.status === 'done' ? '✓' : i.status === 'error' ? '!' : '';
+        }
+        function lay() {
+            items.forEach(function (i, n) { if (!byId[i.id] && (all || n < FEW)) tile(i); });
+            var rest = items.length - Object.keys(byId).length;
+            if (rest > 0) { more.innerHTML = '<span>+' + rest + '</span>'; more.setAttribute('aria-label', 'Show all ' + items.length); grid.appendChild(more); } else more.remove();
+        }
+        more.addEventListener('click', function () { all = true; more.remove(); lay(); });
+        lay();
+        card._look = function () { Object.keys(byId).forEach(function (k) { eye.observe(byId[k]); }); };
+        card._put = function (i) {
+            var at = items.findIndex(function (x) { return x.id === i.id; });
+            if (at === -1) items.push(i); else items[at] = i;
+            if (byId[i.id]) byId[i.id]._item = i;
+            lay();
+            card._paint();
+        };
+        card._paint = function () {
+            var task = taskFor(code, type), up = state.up && state.up.item && keyOf(state.up.item) === key ? state.up : null;
+            var done = items.filter(function (i) { return i.status === 'done'; }).length, bad = items.filter(function (i) { return i.status === 'error'; });
+            var left = items.reduce(function (n, i) { return n + (i.status === 'done' ? 0 : i.size || 0); }, 0), noun = raw ? 'RAWs' : 'photos';
+            var is = task ? ['Copying', 'gold'] : up ? ['Uploading', 'blue'] : done === items.length ? ['Uploaded', 'green'] : bad.length && bad.length + done === items.length ? [bad.length + ' failed', 'red'] : ['Waiting', 'gray'];
+            var pill = card.querySelector('.pill');
+            pill.className = 'pill pill--' + is[1];
+            pill.textContent = is[0];
+            card.querySelector('.progress__bar').style.width = Math.round(100 * (task ? taskPart(task) : items.length ? (done + (up && up.part || 0)) / items.length : 0)) + '%';
+            card.querySelector('.progress').hidden = !task && done === items.length;
+            card.querySelector('.job__line').textContent = (task ? taskText(task) + (task.part ? ' · ' + Math.floor(task.part * 100) + '%' : '') + (done ? '. ' : '') : '') +
+                (task && !done ? '' : done === items.length ? done + ' ' + noun + ' uploaded' : done + ' of ' + items.length + ' uploaded · ' + (raw ? fmtGB(left) : fmtMB(left)) + ' to go');
+            var err = card.querySelector('.q-item__err');
+            err.hidden = !bad.length;
+            if (bad.length) err.textContent = bad[0].filename + ': ' + bad[0].error + (bad.length > 1 ? ' (and ' + (bad.length - 1) + ' more)' : '');
+            Object.keys(byId).forEach(function (k) { mark(byId[k]); });
+        };
+        card.setAttribute('data-live', '');
+        card._live = card._paint;
+        card._paint();
+        return card;
+    }
+    /** A photo that was just copied, or has changed, on its card. */
+    function intoCard(item) {
+        if (!atQueue()) return;
+        var c = cards[keyOf(item)];
+        if (item.type === 'raw' && item.status === 'done') return;   // out of the queue already
+        if (c && c.isConnected) c._put(item);
+        else renderQueue();
+    }
+    function openQueued(items, at) {
+        if (items[at].type !== 'raw') return openViewer(items.map(function (i) { return { blob: i.blob, label: i.filename }; }), at);
+        if (!TwellerWD.isOpen()) { toast('RAWs stay on the drive. Connect it in Drive to look at this one.', 5000); return; }
+        openViewer(items.map(function (i) { return { file: { path: i.wdPath, name: i.filename, size: i.size }, label: i.filename }; }), at, true);
+    }
+
+    /** An upload that is finished and out of the queue. */
+    function pastCard(j) {
+        var d = new Date(j.at);
+        var c = el('<button class="card job job--past"><span class="job__head"><span class="avatar">' + esc(initials(j.client)) + '</span><span class="job__who"><span class="row__name">' + esc(j.client || j.code) + '</span><span class="row__meta">' + esc(TYPES[j.type].name) + '</span></span><span class="pill pill--green">' + (j.told ? 'Client emailed' : 'Uploaded') + '</span></span>' +
+            (j.pics.length ? '<span class="job__pics">' + j.pics.map(function (p) { return '<span class="job__p"><span class="job__img"><img src="' + p + '" alt=""></span></span>'; }).join('') + '</span>' : '') +
+            '<span class="job__line">' + esc(jobCount(j) + ' · ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ', ' + fmtTime(d)) + '</span></button>');
+        c.addEventListener('click', function () { seenJob(j.id); openJob(j); });
+        return c;
     }
 
     async function startUpload(pending, conn, totalBytes) {
@@ -6061,10 +6458,12 @@
         // What clients are waiting for goes before the RAWs
         items = items.filter(function (i) { return i.type !== 'raw'; }).concat(items.filter(function (i) { return i.type === 'raw'; }));
         items.forEach(function (i) { i.status = 'pending'; delete i.error; });
-        TwellerWD.awake(true);
+        TwellerWD.askNotify();
+        keepAwake();
         paintUp();
         for (; up.at < items.length && await allowed(); up.at++) {
-            var item = items[up.at], sent = null;
+            var item = up.item = items[up.at], sent = null;
+            smallOf(item).then(function (it, u) { if (up.item === it) { up.pic = u; paintNow(); } }.bind(null, item), function () {});
             paintUp();
             for (var go = 1; go <= 3; go++) {
                 try {
@@ -6089,12 +6488,14 @@
             }
             if (item.type === 'raw' && item.status === 'done') await qDelete(item.id);   // nothing more to do for these
             else if (item.status !== 'pending') await qPut(item);
+            if (item.status === 'done') await noteJob(item);
+            await refreshBadge();
             paintUp(item);
-            refreshBadge();
+            if (item.status !== 'pending' && !items.some(function (i) { return i.status === 'pending' && keyOf(i) === keyOf(item); })) await checkReady(item.code, item.type || 'proof');
             if (up.stop) break;
         }
         state.up = null;
-        if (!state.backup) TwellerWD.awake(false);
+        keepAwake();
         refreshBadge();
         var left = items.filter(function (i) { return i.status === 'pending'; }).length, who = items[0].client;
         var one = who && items.every(function (i) { return i.client === who; });
@@ -6110,14 +6511,13 @@
         if (!left && !failed) autoSend();
     }
 
-    /** The Uploads screen follows along when it is open. */
+    /** The Uploads screen and the bar follow along. */
     function paintUp(item) {
-        var up = state.up, bar = document.getElementById('q-bar'), btn = document.getElementById('q-start');
-        if (item && bar) {
-            var st = document.getElementById('q-' + item.id);
-            if (st) { st.className = 'q-item__st q-item__st--' + item.status; st.textContent = item.status.toUpperCase(); }
-        }
-        if (bar) bar.style.width = Math.round((up.at + (up.part || 0)) / up.of * 100) + '%';
+        var up = state.up, btn = document.getElementById('q-start');
+        paintNow();
+        if (item) intoCard(item);
+        var card = up.item && cards[keyOf(up.item)];
+        if (card && card.isConnected) card._paint();
         if (btn) btn.textContent = up.stop === 'user' ? 'Stopping...' : 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of + (up.part ? ' · ' + Math.floor(up.part * 100) + '%' : '') + ' · Stop';
     }
 
@@ -6531,6 +6931,8 @@
         keepClients();
         autoSend();
     }
+    TwellerWD.unnotify(1);
+    TwellerWD.onOpened(openGo);
     TwellerWD.onNetwork(function () {
         wake();
         if (activeTabName() === 'queue' && !navStack.length && !state.up) renderQueue();

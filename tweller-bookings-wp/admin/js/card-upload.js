@@ -1,6 +1,8 @@
 /**
- * Upload from Card. Reads the JPGs on a memory card, groups them into shoots,
+ * Upload from Card. Reads the photos on a memory card, groups them into shoots,
  * suggests the client booked at that time and sends them up for culling.
+ *
+ * A photo shot in RAW only is sent as the JPG its camera stored inside the RAW.
  *
  * Each photo is made small and kept in the browser (IndexedDB) first, so the
  * card can come out early and the rest goes up by itself: after a lost
@@ -129,6 +131,94 @@
         }
     }
 
+    /**
+     * The same for a RAW, and where the JPGs inside it are. Sony ARW, Nikon NEF,
+     * Canon CR2, DNG, Pentax, Samsung and Panasonic are all built like a TIFF; Fuji
+     * RAF starts with an address. For anything else largest() looks through the file.
+     */
+    function readRaw(buf) {
+        var v = new DataView(buf), out = { date: null, turn: 0, pics: [] }, seen = {}, le = true;
+        var u16 = function (o) { return v.getUint16(o, le); }, u32 = function (o) { return v.getUint32(o, le); };
+        var add = function (at, size) { if (at > 0 && size > 500 && size < 6e7) out.pics.push({ at: at, size: size }); };
+        try {
+            if (v.getUint32(0) === 0x46554A49) {   // FUJI
+                le = false;
+                add(u32(84), u32(88));
+                var own = u32(84) < buf.byteLength ? readExif(buf.slice(u32(84))) : null;
+                if (own) out.date = own.date;
+            } else if (v.getUint16(0) === 0x4949 || v.getUint16(0) === 0x4D4D) {
+                le = v.getUint16(0) === 0x4949;
+                for (var next = u32(4), n = 0; next && n < 6; n++) next = list(next, n === 0);
+            }
+        } catch (e) { /* cut short or odd: what was found stands */ }
+        out.pics.sort(function (a, b) { return a.size - b.size; });
+        return out;
+
+        function list(o, main) {
+            if (o < 8 || o + 2 > buf.byteLength || seen[o]) return 0;
+            seen[o] = true;
+            var count = u16(o), jpg = [0, 0], strip = [0, 0], packed = 0, inside = [];
+            for (var i = 0; i < count; i++) {
+                var e = o + 2 + i * 12, tag = u16(e), type = u16(e + 2), n = u32(e + 4), val = type === 3 && n === 1 ? u16(e + 8) : u32(e + 8);
+                if (tag === 0x0201) jpg[0] = val;
+                else if (tag === 0x0202) jpg[1] = val;
+                else if (tag === 0x0111 && n === 1) strip[0] = val;
+                else if (tag === 0x0117 && n === 1) strip[1] = val;
+                else if (tag === 0x0103) packed = val;
+                else if (tag === 0x002E && main && n > 500) add(val, n);   // Panasonic
+                else if (tag === 0x0112 && main) out.turn = { 3: 180, 6: 90, 8: 270 }[val] || 0;
+                else if (tag === 0x8769) inside.push(val);
+                else if (tag === 0x014A) for (var k = 0; k < Math.min(n, 8); k++) inside.push(n === 1 ? val : u32(val + k * 4));
+                else if (tag === 0x9003 && val + 19 <= buf.byteLength) {
+                    var s = '';
+                    for (var c = 0; c < 19; c++) s += String.fromCharCode(v.getUint8(val + c));
+                    var m = /^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)$/.exec(s);
+                    if (m && +m[1] > 1990) out.date = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+                }
+            }
+            if (jpg[0]) add(jpg[0], jpg[1]);
+            else if (strip[0] && (packed === 6 || packed === 7)) add(strip[0], strip[1]);
+            inside.forEach(function (at) { try { list(at, false); } catch (e) { /* the rest still counts */ } });
+            return u32(o + 2 + count * 12);
+        }
+    }
+
+    /** The long side of a JPG in pixels; 0 when it is no picture a browser can show (a RAW's own data can look like one). */
+    function sideOf(buf, from) {
+        var v = new DataView(buf), at = from + 2;
+        if (at + 10 > v.byteLength || v.getUint16(from) !== 0xFFD8) return 0;
+        while (at + 10 < v.byteLength && v.getUint8(at) === 0xFF) {
+            var mark = v.getUint8(at + 1);
+            if (mark === 0xFF) { at++; continue; }
+            if (mark === 0xC0 || mark === 0xC1 || mark === 0xC2) return v.getUint8(at + 4) === 8 ? Math.max(v.getUint16(at + 5), v.getUint16(at + 7)) : 0;
+            if (mark === 0xDA || mark === 0xD9 || mark >= 0xC3 && mark <= 0xCF && mark !== 0xC4 && mark !== 0xC8 && mark !== 0xCC) return 0;
+            at += 2 + v.getUint16(at + 2);
+        }
+        return 0;
+    }
+
+    /** The JPG inside a RAW: the smallest one that is big enough for the client's page, or else the biggest. */
+    async function inside(file, pics) {
+        var best = null, bytes, side;
+        for (var i = 0; i < pics.length; i++) {
+            bytes = await file.slice(pics[i].at, pics[i].at + pics[i].size).arrayBuffer();
+            side = sideOf(bytes, 0);
+            if (side && (!best || side > best.side)) best = { side: side, bytes: bytes };
+            if (side >= 1500) break;
+        }
+        if (!best || best.side < 1500) {   // not where it was expected: go through the whole file
+            var all = await file.arrayBuffer(), u = new Uint8Array(all);
+            for (var at = u.indexOf(0xFF); at >= 0 && at + 10 < u.length; at = u.indexOf(0xFF, at + 1)) {
+                if (u[at + 1] !== 0xD8 || u[at + 2] !== 0xFF) continue;
+                side = sideOf(all, at);
+                if (side && (!best || side > best.side)) best = { side: side, bytes: all.slice(at) };
+                if (side >= 1500) break;
+            }
+        }
+        if (!best || best.side < 800) throw new Refused('there is no large enough picture inside this RAW', 400);
+        return best.bytes;
+    }
+
     /** Runs fn over a list, a few at a time. */
     async function each(list, atOnce, fn) {
         var i = 0;
@@ -138,31 +228,41 @@
         await Promise.all(all);
     }
 
-    async function walk(dir, found) {
+    var stem = function (name) { return name.replace(/\.[^.]*$/, '').toUpperCase(); };
+    /** RAWs whose JPG lies beside them are left alone. */
+    function pair(found) {
+        var beside = {};
+        found.jpgs.forEach(function (x) { beside[x.dir + '/' + stem(x.h.name)] = true; });
+        found.only = found.raws.filter(function (x) { return !beside[x.dir + '/' + stem(x.h.name)]; });
+        return found;
+    }
+
+    async function walk(dir, found, path) {
+        path = (path || '') + '/' + dir.name;
         var subs = [], files = [];
         for await (var h of dir.values()) (h.kind === 'directory' ? subs : files).push(h);
         var dcim = subs.filter(function (h) { return h.name.toUpperCase() === 'DCIM'; });
         if (dcim.length) { subs = dcim; files = []; }
         files.forEach(function (h) {
             if (h.name[0] === '.') return;
-            if (JPG.test(h.name)) found.jpgs.push(h);
-            else if (RAW.test(h.name)) found.raws++;
+            if (JPG.test(h.name)) found.jpgs.push({ h: h, dir: path });
+            else if (RAW.test(h.name)) found.raws.push({ h: h, dir: path });
         });
-        for (var i = 0; i < subs.length; i++) if (!SKIP.test(subs[i].name)) await walk(subs[i], found);
+        for (var i = 0; i < subs.length; i++) if (!SKIP.test(subs[i].name)) await walk(subs[i], found, path);
         return found;
     }
 
     /** The same rules for a plain list of files. */
     function sift(files) {
-        var found = { jpgs: [], raws: 0 };
+        var found = { jpgs: [], raws: [] };
         var parts = function (f) { return (f.webkitRelativePath || f.name).split('/'); };
         var dcim = files.some(function (f) { return parts(f).slice(0, -1).some(function (p) { return p.toUpperCase() === 'DCIM'; }); });
         files.forEach(function (f) {
             var dirs = parts(f).slice(0, -1);
             if (f.name[0] === '.' || dirs.slice(1).some(function (d) { return SKIP.test(d); })) return;
             if (dcim && !dirs.some(function (d) { return d.toUpperCase() === 'DCIM'; })) return;
-            if (JPG.test(f.name)) found.jpgs.push(f);
-            else if (RAW.test(f.name)) found.raws++;
+            if (JPG.test(f.name)) found.jpgs.push({ h: f, dir: dirs.join('/') });
+            else if (RAW.test(f.name)) found.raws.push({ h: f, dir: dirs.join('/') });
         });
         return found;
     }
@@ -174,26 +274,28 @@
         $('tw-choose').disabled = true;
         pickText('Looking at the card', 'Keep it in for now.');
         try {
-            var found = await getFound(), photos = [], bad = 0, seen = {}, done = 0;
-            await each(found.jpgs, 6, async function (h) {
+            var found = pair(await getFound()), photos = [], bad = 0, seen = {}, done = 0, list = found.jpgs.concat(found.only);
+            await each(list, 6, async function (x0) {
                 try {
-                    var file = h.getFile ? await h.getFile() : h;
-                    var x = readExif(await file.slice(0, 131072).arrayBuffer());
+                    var h = x0.h, file = h.getFile ? await h.getFile() : h, raw = RAW.test(h.name), x;
+                    if (raw) {
+                        x = readRaw(await file.slice(0, 262144).arrayBuffer());
+                        if (x.pics.length && x.pics[0].size < 2e6) x.thumb = new Blob([await file.slice(x.pics[0].at, x.pics[0].at + x.pics[0].size).arrayBuffer()], { type: 'image/jpeg' });
+                    } else x = readExif(await file.slice(0, 131072).arrayBuffer());
                     if (!x) throw new Error('not a JPG');
                     var date = x.date || new Date(file.lastModified);
                     var name = file.name.replace(/[|\/\\<>"']/g, '_').slice(-120);
                     var key = ymd(date) + 'T' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds()) + '|' + name + '|' + file.size;
                     if (!seen[key]) {
                         seen[key] = true;
-                        photos.push({ file: file, name: name, date: date, key: key, turn: x.turn, thumb: x.thumb ? URL.createObjectURL(x.thumb) : '', on: true });
+                        photos.push({ file: file, name: raw ? name.replace(/\.[^.]*$/, '.JPG') : name, shown: name, pics: raw ? x.pics : null, date: date, key: key, turn: x.turn, thumb: x.thumb ? URL.createObjectURL(x.thumb) : '', on: true });
                     }
                 } catch (e) { bad++; }
-                if (++done % 25 === 0) pickText('Looking at the card', done + ' of ' + many(found.jpgs.length, 'photo'));
+                if (++done % 25 === 0) pickText('Looking at the card', done + ' of ' + many(list.length, 'photo'));
             });
             if (!photos.length) {
-                if (found.raws) pickText('Only RAWs on this card', 'It has ' + many(found.raws, 'RAW file') + ' and no JPGs. Set the camera to RAW + JPEG and the next shoot can go up from here.');
-                else if (bad) pickText('The photos could not be read', 'Take the card out, put it back and choose it again.');
-                else pickText('No photos found', 'Choose the card itself, or the DCIM folder on it.');
+                if (bad) pickText('The photos could not be read', 'Take the card out, put it back and choose it again.');
+                else pickText('No photos found', 'Choose the card itself, or the folder the photos are in.');
                 return;
             }
             groups.forEach(function (g) { g.items.forEach(function (p) { if (p.thumb) URL.revokeObjectURL(p.thumb); }); });
@@ -205,7 +307,7 @@
             var newest = groups[groups.length - 1];
             if (only && session(only) && !newest.code) newest.code = only;
             older = false;
-            pickText('Another card?', many(photos.length, 'JPG') + ' found' + (found.raws ? ', ' + many(found.raws, 'RAW') + ' left alone' : '') + (bad ? ', ' + bad + ' could not be read' : '') + '.', true);
+            pickText('Another card?', summary(found) + (bad ? ' ' + many(bad, 'file') + ' could not be read.' : ''), true);
             await Promise.all(groups.filter(function (g) { return g.code; }).map(function (g) { return check(g); }));
             drawShoots();
             $('tw-shoots').scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -215,6 +317,13 @@
             reading = false;
             $('tw-choose').disabled = false;
         }
+    }
+
+    function summary(found) {
+        var out = [], beside = found.raws.length - found.only.length;
+        if (found.jpgs.length) out.push(many(found.jpgs.length, 'JPG') + ' found' + (beside ? '. The RAWs beside them are left alone.' : '.'));
+        if (found.only.length) out.push(many(found.only.length, 'photo') + (found.only.length === 1 ? ' in RAW only: the JPG inside it is sent.' : ' in RAW only: the JPG inside each one is sent.'));
+        return out.join(' ');
     }
 
     function pickText(title, text, small) {
@@ -264,10 +373,12 @@
     async function check(g) {
         if (!g.code) return;
         try { has[g.code] = await api('card/' + encodeURIComponent(g.code)); } catch (e) { return; }
-        var keys = new Set(has[g.code].keys), names = new Set(has[g.code].names);
+        // By moment and name, so a RAW and its JPG count as one photo
+        var same = function (key) { var k = key.split('|'); return k[0] + '|' + stem(k[1]); };
+        var keys = new Set(has[g.code].keys.map(same)), names = new Set(has[g.code].names.map(stem));
         g.items.forEach(function (p) {
             var was = p.there;
-            p.there = keys.has(p.key) || names.has(p.name.toUpperCase());
+            p.there = keys.has(same(p.key)) || names.has(stem(p.name));
             if (p.there) p.on = false; else if (was) p.on = true;
         });
     }
@@ -275,9 +386,9 @@
     function tile(p, i) {
         var state = p.there && !p.on ? 'Already sent or on the way' : p.on ? 'Will be sent' : 'Left out';
         return '<div class="tw-tile' + (p.on ? ' is-on' : '') + (p.there && !p.on ? ' is-there' : '') + '" data-i="' + i + '">' +
-            '<button type="button" class="tw-tile__main" data-do="tick" aria-pressed="' + !!p.on + '" aria-label="' + esc(p.name) + '. ' + state + '" title="' + state + '">' +
+            '<button type="button" class="tw-tile__main" data-do="tick" aria-pressed="' + !!p.on + '" aria-label="' + esc(p.shown) + '. ' + state + '" title="' + state + '">' +
             (p.thumb ? '<img loading="lazy" alt="" src="' + p.thumb + '" style="--rot:' + p.turn + 'deg">' : '') + '</button>' +
-            '<span class="tw-tile__mark" aria-hidden="true">✓</span><span class="tw-tile__name">' + esc(p.name) + '</span>' +
+            '<span class="tw-tile__mark" aria-hidden="true">✓</span><span class="tw-tile__name">' + esc(p.shown) + '</span>' +
             (i ? '<button type="button" class="tw-tile__split" data-do="split">New shoot from here</button>' : '') + '</div>';
     }
 
@@ -444,19 +555,18 @@
     }
 
     /** Full size on the card, 1600 px here. Upright, whatever way the camera was held. */
-    async function shrink(file) {
+    async function shrink(file, turn) {
         var bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
         var k = Math.min(1, EDGE / Math.max(bmp.width, bmp.height)), w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
-        var draw = function (w, h) {
-            var c = document.createElement('canvas'), x;
-            c.width = w; c.height = h;
-            x = c.getContext('2d');
-            x.imageSmoothingQuality = 'high';
-            x.drawImage(bmp, 0, 0, w, h);
-            return c;
-        };
         try {
-            var blob = await new Promise(function (yes) { draw(w, h).toBlob(yes, 'image/jpeg', QUALITY); });
+            var c = document.createElement('canvas'), x = c.getContext('2d'), side = turn === 90 || turn === 270;
+            c.width = side ? h : w;
+            c.height = side ? w : h;
+            x.imageSmoothingQuality = 'high';
+            x.translate(c.width / 2, c.height / 2);
+            x.rotate((turn || 0) * Math.PI / 180);
+            x.drawImage(bmp, -w / 2, -h / 2, w, h);
+            var blob = await new Promise(function (yes) { c.toBlob(yes, 'image/jpeg', QUALITY); });
             if (!blob) throw new Error('The photo could not be made smaller');
             return blob;
         } finally { bmp.close(); }
@@ -474,9 +584,10 @@
     }
     async function readOne(p) {
         try {
-            var file = p.from.file, blob;
-            var whole = new Blob([await file.arrayBuffer()], { type: 'image/jpeg' });   // the card is only needed for this line
-            blob = await shrink(whole);
+            var file = p.from.file, blob, turn = 0;
+            var bytes = p.from.pics ? await inside(file, p.from.pics) : await file.arrayBuffer();   // the card is only needed for this line
+            if (p.from.pics && !(readExif(bytes) || {}).turn) turn = p.from.turn;   // the RAW knows which way up, unless the JPG says so itself
+            blob = await shrink(new Blob([bytes], { type: 'image/jpeg' }), turn);
             if (photos.indexOf(p) < 0) return;   // stopped meanwhile
             if (db) {
                 try { await store('photos', 'put', { id: p.id, code: p.code, key: p.key, name: p.name, blob: blob }); }
@@ -488,7 +599,7 @@
         } catch (e) {
             p.state = 'bad';
             p.unread = true;
-            p.why = e && (e.name === 'NotFoundError' || e.name === 'NotReadableError') ? 'the card was taken out too early' : 'this photo could not be read';
+            p.why = e && (e.name === 'NotFoundError' || e.name === 'NotReadableError') ? 'the card was taken out too early' : e instanceof Refused ? e.message : 'this photo could not be read';
         }
         p.from = null;
         p.busy = false;
@@ -684,7 +795,7 @@
         var dir;
         try { dir = await window.showDirectoryPicker({ id: 'tweller-card', mode: 'read' }); }
         catch (e) { if (e.name !== 'AbortError') $('tw-folder').click(); return; }
-        load(function () { return walk(dir, { jpgs: [], raws: 0 }); });
+        load(function () { return walk(dir, { jpgs: [], raws: [] }); });
     });
     $('tw-choose-other').addEventListener('click', function () { $('tw-folder').click(); });
     $('tw-folder').addEventListener('change', function () {
@@ -699,12 +810,12 @@
         var hs = items[0] && items[0].getAsFileSystemHandle ? items.map(function (i) { return i.getAsFileSystemHandle(); }) : null;
         load(async function () {
             if (!hs) return sift(files);
-            var found = { jpgs: [], raws: 0 };
+            var found = { jpgs: [], raws: [] };
             for (var h of await Promise.all(hs)) {
                 if (!h) continue;
                 if (h.kind === 'directory') await walk(h, found);
-                else if (JPG.test(h.name)) found.jpgs.push(h);
-                else if (RAW.test(h.name)) found.raws++;
+                else if (JPG.test(h.name)) found.jpgs.push({ h: h, dir: '' });
+                else if (RAW.test(h.name)) found.raws.push({ h: h, dir: '' });
             }
             return found;
         });

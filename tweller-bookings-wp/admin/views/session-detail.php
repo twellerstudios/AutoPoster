@@ -820,7 +820,7 @@
                     <button id="pm-delete-all" class="tf2-btn tf2-btn--sm" style="margin-left:4px; font-size:11px; background:#DC2626; border-color:#DC2626; color:#fff;">Delete All</button>
                 </div>
 
-                <p style="margin:0 0 10px; font-size:12px;">Photos still on the memory card? <a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-card&code=' . rawurlencode( $session->tracking_code ) ) ); ?>"><strong>Upload from Card</strong></a> is faster and takes only the JPGs.</p>
+                <p style="margin:0 0 10px; font-size:12px;">Photos still on the memory card? <a href="<?php echo esc_url( admin_url( 'admin.php?page=tweller-flow-2-card&code=' . rawurlencode( $session->tracking_code ) ) ); ?>"><strong>Upload from Card</strong></a> is faster, and works with RAW files too.</p>
                 <!-- Drop zone (always available — add more proofs anytime) -->
                 <div id="pm-drop-zone" style="border:2px dashed #D1D5DB; border-radius:8px; padding:22px 16px; text-align:center; cursor:pointer; background:#FAFAFA; margin-bottom:12px; transition:border-color .2s, background .2s;">
                     <div style="font-size:24px; margin-bottom:6px;">&#128444;</div>

@@ -3,7 +3,7 @@
  * Plugin Name: Tweller Bookings WP
  * Plugin URI: https://twellerstudios.com
  * Description: Photography session workflow — booking, pipeline tracking, studio tether API (Tweller Studio), client photo selection with extra-photo sales, gallery delivery, and WiPay payment integration.
- * Version: 3.93.1
+ * Version: 3.94.0
  * Author: Tweller Studios
  * Author URI: https://twellerstudios.com
  * License: GPL v2 or later
@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'TWELLER_FLOW_2_VERSION', '3.93.1' );
+define( 'TWELLER_FLOW_2_VERSION', '3.94.0' );
 define( 'TWELLER_FLOW_2_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TWELLER_FLOW_2_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TWELLER_FLOW_2_TABLE_SESSIONS', 'tweller_sessions' );
@@ -55,6 +55,7 @@ require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-social-dashboard.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-storage-guard.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-zip-stream.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-storage.php';
+require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-raws.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-contacts.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-google-calendar.php';
 require_once TWELLER_FLOW_2_PLUGIN_DIR . 'includes/class-prints.php';
@@ -82,6 +83,7 @@ function tweller_flow_2_activate() {
     TwellerFlow2_Gallery_Favorites::create_tables();
     TwellerFlow2_Client_Activity::create_table();
     TwellerFlow2_Culling::create_tables();
+    TwellerFlow2_Raws::create_table();
     TwellerFlow2_Prints::create_tables();
     TwellerFlow2_Print_Providers::install();
     tweller_flow_2_ensure_tracker_page();
@@ -180,6 +182,7 @@ function tweller_flow_2_upgrade_check() {
         // White background originals: their tables, and the album category columns.
         TwellerFlow2_Gallery::create_table();
         TwellerFlow2_Originals::create_tables();
+        TwellerFlow2_Raws::create_table();
 
         // Tweller Studio: proofs carry the camera frame id and studio flags.
         TwellerFlow2_Studio::ensure_columns();
@@ -278,6 +281,7 @@ function tweller_flow_2_init() {
     TwellerFlow2_Image_Consent::init();
     TwellerFlow2_Client_Activity::init();
     TwellerFlow2_Culling::init();
+    TwellerFlow2_Raws::init();
     TwellerFlow2_Studio::init();
     TwellerFlow2_Booking_API::init();
     TwellerFlow2_Booking_Shortcode::init();

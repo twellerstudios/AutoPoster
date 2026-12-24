@@ -308,6 +308,14 @@ class TwellerFlow2_Photo_Automation {
             );
         }, $upcoming ?: array() );
 
+        // Clients who have picked, and whose RAW files are not all in the storage bucket
+        $raws = TwellerFlow2_Raws::wanted( (array) $wpdb->get_results( "SELECT id, current_stage FROM $table WHERE current_stage NOT IN ('uploaded','delivered','cancelled') ORDER BY session_date DESC LIMIT 100" ) );
+        $raws_wanted = array();
+        foreach ( $raws as $id => $missing ) {
+            $s = TwellerFlow2_Session::get( $id );
+            $raws_wanted[] = array( 'tracking_code' => $s->tracking_code, 'client_name' => $s->client_name, 'session_date' => $s->session_date, 'missing' => $missing );
+        }
+
         // Sessions needing the photographer's attention
         $attention = array();
         $active = $wpdb->get_results(
@@ -346,6 +354,7 @@ class TwellerFlow2_Photo_Automation {
             'upcoming'      => $upcoming,
             'reschedules'   => TwellerFlow2_Reschedules::pending_list(),
             'originals'     => TwellerFlow2_Originals::todo(),
+            'raws_wanted'   => $raws_wanted,
             'attention'     => $attention,
             'booking_url'   => self::get_booking_page_url(),
             // Per-session links for the app's "Share booking link" picker.
@@ -624,6 +633,7 @@ class TwellerFlow2_Photo_Automation {
             'session_type_label' => TwellerFlow2_Session::session_type_label( $session ),
             'shoot'      => self::shoot_info( $session ),
             'originals'  => TwellerFlow2_Originals::summary( $session ),
+            'raws'       => TwellerFlow2_Raws::summary( $session->id ),
             'reschedule' => array(
                 'pending' => TwellerFlow2_Reschedules::pending( $session->id ),
                 'history' => TwellerFlow2_Reschedules::history( $session->id ),

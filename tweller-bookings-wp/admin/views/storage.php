@@ -49,6 +49,7 @@ $last_run     = (int) ( $status['last_run'] ?? 0 );
         <div class="tf2-st-bar" aria-hidden="true"><span id="tf2-st-fill" style="width:<?php echo (int) $pct; ?>%"></span></div>
 
         <p class="tf2-muted" style="margin:10px 0 0;">Culling photos: <strong id="tf2-st-c-s3"><?php echo (int) $counts['culling']['s3']; ?></strong> in the bucket, <strong id="tf2-st-c-local"><?php echo (int) $counts['culling']['local']; ?></strong> still on the server. The rest are gallery photos.</p>
+        <?php if ( $counts['raws']['count'] ) : ?><p class="tf2-muted" style="margin:6px 0 0;">RAW files: <strong><?php echo (int) $counts['raws']['count']; ?></strong> in the bucket (<?php echo esc_html( $human( $counts['raws']['bytes'] ) ); ?>). They are never kept on the server.</p><?php endif; ?>
 
         <?php if ( $counts['missing'] ) : ?>
             <p class="tf2-muted" style="margin:8px 0 0;"><?php echo (int) $counts['missing']; ?> photo(s) were already missing from the server, so there was nothing to move.</p>

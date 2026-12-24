@@ -717,6 +717,35 @@
             </div>
             <?php endif; ?>
 
+            <!-- RAW files, sent from the app -->
+            <?php $tf2_raws = TwellerFlow2_Raws::summary( $session->id ); ?>
+            <?php if ( $tf2_raws['count'] || ( $tf2_raws['on'] && $tf2_raws['picked'] ) ) : ?>
+            <div class="tf2-card tf2-mb-6">
+                <h2>RAW Files</h2>
+                <p class="tf2-muted" style="margin:0 0 10px;">
+                    <?php echo (int) $tf2_raws['count']; ?> in your photo storage<?php echo $tf2_raws['bytes'] ? ', ' . esc_html( size_format( $tf2_raws['bytes'], 1 ) ) : ''; ?>.
+                    <?php if ( $tf2_raws['picked'] ) : ?><?php echo (int) $tf2_raws['ready']; ?> of the <?php echo (int) $tf2_raws['picked']; ?> photos the client picked have their RAW there.<?php endif; ?>
+                    <?php if ( ! $tf2_raws['count'] ) : ?>Send them from the app: open this client and tap <strong>RAW files</strong>.<?php else : ?>In Lightroom: Library &gt; Plug-in Extras &gt; Get RAW Files.<?php endif; ?>
+                </p>
+                <?php if ( $tf2_raws['count'] ) : $tf2_picked = TwellerFlow2_Raws::picks( $session->id ); ?>
+                    <details>
+                        <summary style="cursor:pointer;">Show the files</summary>
+                        <ul style="margin:10px 0; max-height:320px; overflow:auto;">
+                            <?php foreach ( TwellerFlow2_Raws::files( $session->id ) as $tf2_f ) : ?>
+                                <li style="margin:0 0 4px;"><a href="<?php echo esc_url( TwellerFlow2_Storage::download_url( $tf2_f->remote_key, $tf2_f->filename ) ); ?>"><?php echo esc_html( $tf2_f->filename ); ?></a>
+                                    <span class="tf2-muted"><?php echo esc_html( size_format( $tf2_f->file_size, 1 ) ); ?><?php echo isset( $tf2_picked[ TwellerFlow2_Raws::first_stem( $tf2_f ) ] ) ? ' · picked' : ''; ?><?php echo $tf2_f->got_at ? ' · in Lightroom' : ''; ?></span></li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </details>
+                    <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="margin-top:10px;" onsubmit="return confirm('Remove all <?php echo (int) $tf2_raws['count']; ?> RAW files of this client from your photo storage? This cannot be undone.');">
+                        <input type="hidden" name="action" value="tweller_raws_remove"><input type="hidden" name="session_id" value="<?php echo (int) $session->id; ?>">
+                        <?php wp_nonce_field( 'tweller_raws_remove_' . $session->id ); ?>
+                        <button class="tf2-btn tf2-btn--secondary tf2-btn--sm">Remove them from storage</button>
+                    </form>
+                <?php endif; ?>
+            </div>
+            <?php endif; ?>
+
             <!-- Proof Upload (Culling) -->
             <?php
             $culling_summary = TwellerFlow2_Culling::get_summary( $session->id );

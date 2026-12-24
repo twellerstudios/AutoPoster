@@ -444,6 +444,16 @@ var TwellerApi = (function () {
         return data;
     }
 
+    // ── RAW files (from the drive straight to the photo storage) ─
+
+    function rawsUrl(code, path) { return base() + '/raws/' + encodeURIComponent(code) + (path ? '/' + path : ''); }
+    /** { summary, files, picks: [filename], proofs: [filename] } */
+    function fetchRaws(code) { return getJson(rawsUrl(code) + '?' + keyParam()); }
+    /** { id, url } to send one file to, or { already } when it is there. */
+    function startRaw(code, name, size, taken) { return postForm(rawsUrl(code, 'start'), { name: name, size: size, taken: taken || '' }); }
+    function rawDone(code, id) { return postForm(rawsUrl(code, 'done'), { id: id }); }
+    function removeRaws(code, ids) { return postForm(rawsUrl(code, 'remove'), { ids: ids || 'all' }); }
+
     /** Mark the selection gallery ready (sends the client email). */
     async function markCullingReady(code) {
         return postForm(base() + '/culling/' + encodeURIComponent(code) + '/ready', {});
@@ -609,6 +619,10 @@ var TwellerApi = (function () {
         getSelections: getSelections,
         galleryFilenames: galleryFilenames,
         uploadGalleryPhoto: uploadGalleryPhoto,
+        fetchRaws: fetchRaws,
+        startRaw: startRaw,
+        rawDone: rawDone,
+        removeRaws: removeRaws,
         fetchOriginals: fetchOriginals,
         setOriginalsOrder: setOriginalsOrder,
         sendOriginalsOffer: sendOriginalsOffer,

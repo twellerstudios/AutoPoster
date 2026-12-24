@@ -43,6 +43,8 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
 
     private final ExecutorService work = Executors.newFixedThreadPool(4);
     private final ExecutorService backups = Executors.newFixedThreadPool(2);
+    private final ExecutorService uploads = Executors.newSingleThreadExecutor();
+    private volatile CloudPut sending;
     private final ExecutorService pictures = Executors.newFixedThreadPool(4);   // apart, so a folder full of pictures never holds up a tap
     private PhoneNet net;
     private DriveClient drive;
@@ -64,6 +66,9 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
         work.shutdownNow();
         pictures.shutdownNow();
         backups.shutdownNow();
+        CloudPut now = sending;
+        if (now != null) now.stop();
+        uploads.shutdownNow();
         stopPlaying();
         new Thread(new Runnable() { public void run() { drive.close(); } }).start();
     }
@@ -80,7 +85,7 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
             } catch (Throwable e) {
                 JSObject d = new JSObject();
                 d.put("log", drive.log());
-                String code = e instanceof DriveClient.DriveException ? ((DriveClient.DriveException) e).code : "error";
+                String code = e instanceof DriveClient.DriveException ? ((DriveClient.DriveException) e).code : e instanceof CloudPut.Trouble ? ((CloudPut.Trouble) e).code : "error";
                 String msg = e instanceof Exception ? DriveClient.why((Exception) e) : e.toString();
                 call.reject(msg, code, e instanceof Exception ? (Exception) e : new RuntimeException(e), d);
             }
@@ -387,17 +392,7 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
             boolean image = type.startsWith("image/"), video = type.startsWith("video/");
             String top = image ? Environment.DIRECTORY_PICTURES : video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS;
             String where = top + "/Tweller Studios";
-            DriveClient.Progress p = new DriveClient.Progress() {
-                long last = 0;
-                public void at(long done, long of) {
-                    long now = System.currentTimeMillis();
-                    if (now - last < 300 && done < of) return;
-                    last = now;
-                    JSObject o = new JSObject();
-                    o.put("path", path); o.put("done", done); o.put("of", of);
-                    notifyListeners("saving", o);
-                }
-            };
+            DriveClient.Progress p = tell("saving", path);
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentResolver cr = getContext().getContentResolver();
                 ContentValues v = new ContentValues();
@@ -448,18 +443,51 @@ public class DrivePlugin extends Plugin implements PhoneNet.Watcher {
     public void backup(final PluginCall call) {
         run(backups, call, new Job() { public JSObject run() throws Exception {
             final String path = call.getString("path", "");
-            drive.backup(path, call.getString("to", ""), new DriveClient.Progress() {
-                long last = 0;
-                public void at(long done, long of) {
-                    long now = System.currentTimeMillis();
-                    if (now - last < 400 && done < of) return;
-                    last = now;
-                    JSObject o = new JSObject();
-                    o.put("path", path); o.put("done", done);
-                    notifyListeners("backing", o);
-                }
-            });
+            drive.backup(path, call.getString("to", ""), tell("backing", path));
             return new JSObject();
+        } });
+    }
+
+    private DriveClient.Progress tell(final String event, final String path) {
+        return new DriveClient.Progress() {
+            long last = 0;
+            public void at(long done, long of) {
+                long now = System.currentTimeMillis();
+                if (now - last < 400 && done < of) return;
+                last = now;
+                JSObject o = new JSObject();
+                o.put("path", path); o.put("done", done); o.put("of", of);
+                notifyListeners(event, o);
+            }
+        };
+    }
+
+    /** Sends a RAW from the drive straight to the photo storage. Says how far it is with "sending". */
+    @PluginMethod
+    public void upload(final PluginCall call) {
+        run(uploads, call, new Job() { public JSObject run() throws Exception {
+            String path = call.getString("path", "");
+            CloudPut put = sending = new CloudPut();
+            try { put.send(drive, path, call.getString("url", ""), tell("sending", path)); } finally { sending = null; }
+            return new JSObject();
+        } });
+    }
+
+    @PluginMethod
+    public void stopUpload(PluginCall call) {
+        CloudPut now = sending;
+        if (now != null) now.stop();
+        call.resolve();
+    }
+
+    /** When a photo was taken, read from the drive now: another card in the slot can hold other photos under the same names. */
+    @PluginMethod
+    public void taken(final PluginCall call) {
+        run(call, new Job() { public JSObject run() throws Exception {
+            JSObject r = new JSObject();
+            r.put("taken", drive.peek(call.getString("path", ""), DriveClient.SMALL).taken);
+            r.put("size", drive.size(call.getString("path", "")));
+            return r;
         } });
     }
 

@@ -81,6 +81,14 @@ orders.
   `Camera Backup/2026-12-20/` on the drive, by the day they were taken. What is
   there already is skipped, sizes are checked, and nothing is ever deleted from the
   card or written over. It goes through the phone, so keep the app open.
+- **RAW files** — on a client's screen, and on the Drive tab for everyone who has
+  picked. The app finds the RAWs on the drive (card, Camera Backup, SD Card Imports,
+  last folder used) by the names of the client's picks and the shoot date, and
+  uploads them, or the whole shoot, straight from the drive to the photo storage.
+  They are never kept on the phone or the website's server, so sending needs the
+  drive and the internet together: mobile data, or the drive on the home Wi-Fi.
+  In Lightroom, **Library > Plug-in Extras > Get RAW Files** brings them to the
+  computer and imports them.
 - **No internet** — the client list and the shoots from two weeks back to a month
   ahead are kept on the phone whenever the app has internet.
 
@@ -117,7 +125,7 @@ sign-in, so the app reads the drive over file sharing (SMB), as a computer does.
 The code is in `native/`, which `scripts/patch-android.js` copies into `android/`
 on every build: `DriveClient` talks to the drive (listing, copying, backing up), `PhotoPeek` finds the small
 pictures cameras put inside photos and RAW files, `DriveStream` plays a video
-without copying it, `PhoneNet` chooses the connection, and `DrivePlugin` connects
+without copying it, `CloudPut` sends a file on to the photo storage, `PhoneNet` chooses the connection, and `DrivePlugin` connects
 them to the app.
 
 The drive's Wi-Fi has no internet. While the phone is on it and mobile data is
@@ -127,7 +135,8 @@ Wi-Fi. This needs Android 6 or later.
 **Drive settings and check** runs every check and shows a log with one button to
 copy all of it. The log never contains the drive's password.
 
-`tests/drive-test.sh` runs the drive code on a computer against any SMB server.
+`tests/drive-test.sh` runs the drive code on a computer against any SMB server
+(`cloud` sends from it to `tests/fake-bucket.php`).
 
 ## Moving to a new phone
 

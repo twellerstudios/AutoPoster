@@ -14,10 +14,12 @@ return {
     -- Library > Plug-in Extras, and File > Plug-in Extras
     LrLibraryMenuItems = {
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
+        { title = 'Get RAW Files...', file = 'GetRaws.lua' },
     },
     LrExportMenuItems = {
         { title = 'Get Purchased Originals...', file = 'GetOriginals.lua' },
+        { title = 'Get RAW Files...', file = 'GetRaws.lua' },
     },
 
-    VERSION = { major = 2, minor = 6, revision = 0 },
+    VERSION = { major = 2, minor = 7, revision = 0 },
 }

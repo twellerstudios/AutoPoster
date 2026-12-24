@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -164,6 +165,38 @@ public class DriveTest implements DriveClient.Net {
     static String json(String s) { return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "").replace("\t", " ") + "\""; }
 
     static DriveStream playing;
+    static volatile CloudPut sending;
+
+    static String trouble(DriveClient d, CloudPut c, String path, String url, DriveClient.Progress p) {
+        try { c.send(d, path, url, p); return "sent"; }
+        catch (CloudPut.Trouble e) { return e.code; }
+        catch (DriveClient.DriveException e) { return "drive " + e.code; }
+        catch (IOException e) { return "error " + e.getMessage(); }
+    }
+
+    /** Straight from the drive to the storage. */
+    static void cloud(DriveClient d, String host, String url) throws Exception {
+        d.connect(host, "", "");
+        String raw = null; long size = 0;
+        for (DriveClient.Entry e : d.list("/SDcard/DCIM/101MSDCF")) if (e.name.endsWith(".ARW") && e.size > size) { raw = "/SDcard/DCIM/101MSDCF/" + e.name; size = e.size; }
+        String to = url + "/b/raws/x/A%20(2).ARW?X-Amz-Signature=x";
+        final long[] far = new long[1];
+        ok(trouble(d, new CloudPut(), raw, to, new DriveClient.Progress() { public void at(long done, long of) { far[0] = done; } }).equals("sent") && far[0] == size, "a RAW goes from the drive to the storage (" + size + ")");
+        File back = File.createTempFile("back", ".arw"), was = File.createTempFile("was", ".arw");
+        try (InputStream in = new java.net.URL(to).openStream()) { Files.copy(in, back.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING); }
+        d.copy(raw, was);
+        ok(Arrays.equals(Files.readAllBytes(back.toPath()), Files.readAllBytes(was.toPath())), "and is the same there, byte for byte");
+        ok(trouble(d, new CloudPut(), raw, url + "/b/raws/x/A.ARW", null).equals("again"), "an address that ran out: ask for a new one");
+        ok(trouble(d, new CloudPut(), raw, "http://127.0.0.1:9/x", null).equals("net"), "no way to the storage: the internet's doing");
+        ok(trouble(d, new CloudPut(), "/SDcard/DCIM/101MSDCF/NOPE.ARW", to, null).startsWith("error "), "a RAW that is gone is not the internet's doing");
+        final CloudPut c = new CloudPut();
+        ok(trouble(d, c, raw, to, new DriveClient.Progress() { public void at(long done, long of) { if (done > of / 3) c.stop(); } }).equals("stopped"), "Stop stops it midway");
+        // A storage that takes the start, then hangs up
+        final java.net.ServerSocket half = new java.net.ServerSocket(0);
+        new Thread(new Runnable() { public void run() { try { java.net.Socket s = half.accept(); byte[] b = new byte[65536]; for (int n = 0; n < 500000; ) n += s.getInputStream().read(b); s.close(); } catch (IOException ignored) { } } }).start();
+        ok(trouble(d, new CloudPut(), raw, "http://127.0.0.1:" + half.getLocalPort() + "/x", null).equals("net"), "the line drops midway: said as such, to try again");
+        ok(d.list("/SDcard/DCIM").size() == 2, "the drive's own connection is still fine");
+    }
 
     // The phone turns pictures itself; here Java does, to see the pages as they will look.
     static byte[] upright(byte[] jpeg, int turn) throws IOException {
@@ -225,6 +258,9 @@ public class DriveTest implements DriveClient.Net {
                     else if (m.equals("/fetch")) { File f = File.createTempFile("drive", ".jpg"); d.copy(q.get("path"), f); r = "{\"file\":" + json(f.getPath()) + "}"; }
                     else if (m.equals("/thumb")) r = thumb(d, q.get("path"), "true".equals(q.get("sharp")));
                     else if (m.equals("/view")) { File f = File.createTempFile("drive", ".jpg"); if ("true".equals(q.get("raw"))) { DriveClient.Peek k = d.peek(q.get("path"), DriveClient.LARGE); if (k.jpeg == null) throw new IOException("This phone can't show this file."); Files.write(f.toPath(), upright(k.jpeg, k.turn)); } else d.copy(q.get("path"), f); r = "{\"file\":" + json(f.getPath()) + "}"; }
+                    else if (m.equals("/upload")) { CloudPut up = sending = new CloudPut(); up.send(d, q.get("path"), q.get("url"), null); r = "{}"; }
+                    else if (m.equals("/stopUpload")) { if (sending != null) sending.stop(); r = "{}"; }
+                    else if (m.equals("/taken")) r = "{\"taken\":" + json(d.peek(q.get("path"), DriveClient.SMALL).taken) + ",\"size\":" + d.size(q.get("path")) + "}";
                     else if (m.equals("/free")) r = "{\"bytes\":" + d.free(q.get("path")) + "}";
                     else if (m.equals("/backup")) { d.backup(q.get("path"), q.get("to"), null); r = "{}"; }
                     else if (m.equals("/play")) { if (playing != null) playing.close(); playing = new DriveStream(d, q.get("path"), "video/mp4"); r = "{\"url\":" + json(playing.url()) + "}"; }
@@ -246,6 +282,7 @@ public class DriveTest implements DriveClient.Net {
     }
 
     public static void main(String[] a) throws Exception {
+        if (a[0].equals("cloud")) { cloud(new DriveClient(new DriveTest()), a[1], a[2]); System.out.println(fails == 0 ? "ALL PASS" : fails + " FAILED"); System.exit(fails); }
         if (a[0].equals("peek")) { peek(); System.out.println(fails == 0 ? "ALL PASS" : fails + " FAILED"); System.exit(fails); }
         if (a[0].equals("serve")) { serve(Integer.parseInt(a[1])); return; }
         if (a[0].equals("open")) {

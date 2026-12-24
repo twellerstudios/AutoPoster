@@ -230,6 +230,11 @@ class TwellerFlow2_Storage {
         return self::session_dir( self::OPT_DIR . 'cull_' . (int) $session_id, 'culling/', $session_code );
     }
 
+    /** And its RAW files (TwellerFlow2_Raws). */
+    public static function raws_dir( $session_id, $session_code ) {
+        return self::session_dir( self::OPT_DIR . 'raw_' . (int) $session_id, 'raws/', $session_code );
+    }
+
     private static function session_dir( $opt, $root, $session_code ) {
         $dir = (string) get_option( $opt, '' );
         if ( $dir === '' ) {
@@ -296,8 +301,8 @@ class TwellerFlow2_Storage {
         return $canon;
     }
 
-    /** A presigned GET link for $key, valid $expires seconds from $time. */
-    public static function presign( $key, $expires = 3600, array $params = array(), $time = null ) {
+    /** A presigned link for $key, valid $expires seconds from $time: to read it, or with 'PUT' to upload it. */
+    public static function presign( $key, $expires = 3600, array $params = array(), $time = null, $method = 'GET' ) {
         $s       = self::settings();
         $region  = self::region();
         $time    = $time === null ? time() : (int) $time;
@@ -314,7 +319,7 @@ class TwellerFlow2_Storage {
             'X-Amz-SignedHeaders' => 'host',
         ) );
         $cq    = self::canonical_query( $query );
-        $creq  = implode( "\n", array( 'GET', $path, $cq, 'host:' . $host . "\n", 'host', 'UNSIGNED-PAYLOAD' ) );
+        $creq  = implode( "\n", array( $method, $path, $cq, 'host:' . $host . "\n", 'host', 'UNSIGNED-PAYLOAD' ) );
         $sts   = "AWS4-HMAC-SHA256\n" . $amzdate . "\n" . $scope . "\n" . hash( 'sha256', $creq );
         $sig   = hash_hmac( 'sha256', $sts, self::signing_key( $date, $region ) );
         return $scheme . '://' . $host . $path . '?' . $cq . '&X-Amz-Signature=' . $sig;
@@ -465,26 +470,30 @@ class TwellerFlow2_Storage {
         return true;
     }
 
-    /** [ exists, size ] or WP_Error. */
+    /** [ exists, size, version ] or WP_Error. */
     public static function head( $key ) {
         $r = self::request( 'HEAD', $key, array( 'timeout' => 30 ) );
-        if ( $r['status'] === 200 ) return array( 'exists' => true, 'size' => (int) ( $r['headers']['content-length'] ?? -1 ) );
+        if ( $r['status'] === 200 ) return array( 'exists' => true, 'size' => (int) ( $r['headers']['content-length'] ?? -1 ), 'version' => (string) ( $r['headers']['x-amz-version-id'] ?? '' ) );
         if ( $r['status'] === 404 ) return array( 'exists' => false, 'size' => 0 );
         return new WP_Error( 'storage_head', self::why( $r, 'Check' ) );
     }
 
-    public static function delete( $key ) {
-        $r = self::request( 'DELETE', $key, array( 'timeout' => 30 ) );
+    public static function delete( $key, $version = '' ) {
+        $r = self::request( 'DELETE', $key, array( 'timeout' => 30, 'query' => $version === '' ? array() : array( 'versionId' => $version ) ) );
         return in_array( $r['status'], array( 200, 204, 404 ), true );
     }
 
-    /** Delete many keys, up to 1,000 per request. Returns how many requests failed. */
-    public static function delete_many( array $keys ) {
+    /**
+     * Delete many keys, up to 1,000 per request. Returns how many failed.
+     * $versions: key => version id. Backblaze keeps (and bills for) a deleted
+     * file as an old version unless the version itself is named.
+     */
+    public static function delete_many( array $keys, array $versions = array() ) {
         $keys = array_values( array_unique( array_filter( array_map( 'strval', $keys ) ) ) );
         $bad  = 0;
         foreach ( array_chunk( $keys, 1000 ) as $chunk ) {
             $xml = '<?xml version="1.0" encoding="UTF-8"?><Delete><Quiet>true</Quiet>';
-            foreach ( $chunk as $k ) $xml .= '<Object><Key>' . htmlspecialchars( $k, ENT_XML1 | ENT_QUOTES, 'UTF-8' ) . '</Key></Object>';
+            foreach ( $chunk as $k ) $xml .= '<Object><Key>' . htmlspecialchars( $k, ENT_XML1 | ENT_QUOTES, 'UTF-8' ) . '</Key>' . ( empty( $versions[ $k ] ) ? '' : '<VersionId>' . htmlspecialchars( $versions[ $k ], ENT_XML1 ) . '</VersionId>' ) . '</Object>';
             $xml .= '</Delete>';
             $r = self::request( 'POST', '', array(
                 'query'   => array( 'delete' => '' ),
@@ -493,7 +502,7 @@ class TwellerFlow2_Storage {
             ) );
             if ( $r['status'] !== 200 || strpos( $r['body'], '<Error>' ) !== false ) {
                 // Some services lack batch delete: fall back to one at a time.
-                foreach ( $chunk as $k ) if ( ! self::delete( $k ) ) $bad++;
+                foreach ( $chunk as $k ) if ( ! self::delete( $k, $versions[ $k ] ?? '' ) ) $bad++;
             }
         }
         return $bad;
@@ -697,6 +706,7 @@ class TwellerFlow2_Storage {
             }
             $out['recent'] += (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $table WHERE storage = 'local' AND uploaded_at >= %s", self::fresh_cutoff() ) );
         }
+        $out['raws']  = TwellerFlow2_Raws::totals();
         $out['stuck'] = count( array_filter( (array) get_option( self::OPT_FAILS, array() ), function ( $n ) { return $n >= self::MAX_FAILS; } ) );
         return $out;
     }

@@ -165,6 +165,18 @@ var TwellerWD = (function () {
         finally { if (ear) ear.remove(); }
     }
 
+    /** A file from the drive to an address in the photo storage. Codes: net, again, refused, stopped, or the drive's own. */
+    async function upload(path, url, onPart) {
+        var ear = plugin().addListener && await plugin().addListener('sending', function (p) { if (p.path === path) onPart(p.done); });
+        try { await plugin().upload({ path: path, url: url }); } finally { if (ear) ear.remove(); }
+    }
+    function stopUpload() { plugin().stopUpload().catch(function () {}); }
+    /** When the photo at this address was taken, and its size, as the drive has it right now. */
+    async function taken(path) {
+        var r = await plugin().taken({ path: path });
+        return { at: cameraTime(r.taken), size: r.size };
+    }
+
     /** A photo at screen size: { url, done } — call done when it is off the screen. */
     async function view(file) {
         var f = (await plugin().view({ path: file.path, raw: isRaw(file.name) })).file;
@@ -204,6 +216,7 @@ var TwellerWD = (function () {
         settings: settings, saveSettings: saveSettings, open: open, list: list, join: join,
         fetchHead: fetchHead, fetchFile: fetchFile, fetchRaw: fetchRaw, diagnose: diagnose,
         collect: collect, cards: cards, free: free, backup: backup, awake: awake,
+        upload: upload, stopUpload: stopUpload, taken: taken,
         thumb: thumb, view: view, play: play, stopPlaying: stopPlaying, save: save,
         network: network, onNetwork: onNetwork,
         isJpeg: isJpeg, isRaw: isRaw, isVideo: isVideo, isPhoto: isPhoto

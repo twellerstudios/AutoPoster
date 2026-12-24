@@ -157,7 +157,11 @@ var Faces = (function () {
         var seen = new IntersectionObserver(function (entries) {
             if (entries.some(function (e) { return e.isIntersecting; })) { seen.disconnect(); refine(); }
         }, { rootMargin: '300px' });
-        seen.observe(frame);
+        // On the page first: older phones never report what was not there yet
+        (function begin(n) {
+            if (frame.isConnected) seen.observe(frame);
+            else if (n < 600) requestAnimationFrame(function () { begin(n + 1); });
+        })(0);
     }
 
     return { fill: fill };

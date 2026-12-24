@@ -3,7 +3,7 @@ Tweller Bookings: White Background Sets
 
 INSTALL / UPDATE:
 1. Close Lightroom. Replace your "TwellerBookings.lrplugin" folder with this one.
-2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.6.0.
+2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.7.0.
 
 SELL THE FULL SET:
 1. Select the whole shoot. File > Export > Tweller Bookings.
@@ -18,6 +18,15 @@ AFTER A CLIENT PAYS:
 3. Edit them, then export with Tweller Bookings and choose
    "White background originals - edited photos the client bought".
    They land in the client's album under Originals.
+
+GET THE RAW FILES YOU UPLOADED FROM THE PHONE:
+1. Library > Plug-in Extras > Get RAW Files.
+2. The first time, choose the folder they should go to. Each client gets a
+   folder in it, named by date and client.
+3. They are downloaded and imported. Find them in Collections >
+   Tweller RAWs > [client, date] > "Client's picks" or "Everything".
+Only new files are fetched. They stay in your photo storage until you remove
+them on the client's RAW files screen in the app, or on the website.
 
 
 Tweller Flow — Lightroom Classic Export Plugin

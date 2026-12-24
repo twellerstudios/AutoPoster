@@ -1431,6 +1431,12 @@
                     '<div class="action__sub">' + esc(originalsLine(d.originals)) + '</div></span>' +
                     '<span class="row__chev">' + ICONS.chev + '</span>' +
                 '</button>' +
+                '<button class="action action--wide" id="act-raws">' +
+                    '<span class="action__icon action__icon--dark">' + ICONS.upload + '</span>' +
+                    '<span><div class="action__name">RAW files</div>' +
+                    '<div class="action__sub">' + esc(rawsLine(d.raws)) + '</div></span>' +
+                    '<span class="row__chev">' + ICONS.chev + '</span>' +
+                '</button>' +
             '</div>'
         );
         actions.querySelector('#act-cull').addEventListener('click', function () {
@@ -1439,6 +1445,7 @@
         actions.querySelector('#act-deliver').addEventListener('click', function () {
             push(function () { renderGalleryUpload(d); });
         });
+        actions.querySelector('#act-raws').addEventListener('click', function () { push(function () { renderRaws(s); }); });
         if (d.partial) actions.querySelector('#act-originals').remove();
         else actions.querySelector('#act-originals').addEventListener('click', function () {
             push(function () { renderOriginals(d); });
@@ -1606,6 +1613,9 @@
                     (d.selections || []).length + ' photos · ' + esc(fmtStamp(String(d.culling.submitted))) + '</span></div>'
                 ));
                 if ((d.selections || []).length) {
+                    var rawBtn = el('<button class="btn btn--sm" style="margin-top:12px;">Upload the RAWs of the picks</button>');
+                    rawBtn.addEventListener('click', function () { push(function () { renderRaws(s); }); });
+                    if (!d.raws || d.raws.ready < d.raws.picked) cul.appendChild(rawBtn);
                     var selBtn = el('<button class="btn btn--sm btn--ghost" style="margin-top:12px;">View selected filenames</button>');
                     var selList = el('<div style="display:none; margin-top:10px; font-size:12.5px; color:var(--ink-2); line-height:1.8;"></div>');
                     selList.innerHTML = d.selections.map(function (x) {
@@ -2141,6 +2151,7 @@
             if (!host.isConnected) return;
             sub('Connected');
             if (!had || JSON.stringify(had) !== JSON.stringify(home)) paintDriveHome(host, home, session);
+            autoSend();   // RAWs waiting for the drive
         } catch (e) {
             drive.home = null;
             if (!host.isConnected) return;
@@ -2154,6 +2165,16 @@
     function paintDriveHome(host, home, session) {
         host.innerHTML = '';
         home.cards.forEach(function (c) { host.appendChild(cardHero(c, session)); });
+        var ov = state.overview || (TwellerApi.cachedOverview() || {}).data || {};
+        if (!session && (ov.raws_wanted || []).length) {
+            var want = el('<div class="card"><div class="card__title">Picked by clients</div></div>');
+            ov.raws_wanted.slice(0, 6).forEach(function (w) {
+                var row = el('<button class="row wd-row"><span class="avatar">' + esc(initials(w.client_name)) + '</span><span class="row__body"><span class="row__name">' + esc(w.client_name) + '</span><span class="row__meta">' + count(w.missing, 'RAW') + ' to upload</span></span><span class="row__chev">' + ICONS.chev + '</span></button>');
+                row.addEventListener('click', function () { push(function () { renderRaws(w); }); });
+                want.appendChild(row);
+            });
+            host.appendChild(want);
+        }
         var last = localStorage.getItem('tb_wd_last');
         if (last && !home.cards.some(function (c) { return last === c.path; })) {
             var box = el('<div class="card"></div>');
@@ -2460,7 +2481,10 @@
 
     /** What to show for a folder: what is in it, or everything in a gallery at once. */
     async function loadGallery(path, step) {
-        var l = isGallery(path) ? { dirs: [], files: await TwellerWD.collect(path, step) } : await TwellerWD.list(path);
+        return drive.lists[path] = await setClock(isGallery(path) ? { dirs: [], files: await TwellerWD.collect(path, step) } : await TwellerWD.list(path));
+    }
+
+    async function setClock(l) {
         // Drives and cameras disagree on time zones, so the dates in the list can be off by whole
         // hours. The newest photo says by how much.
         var one = l.files.filter(function (f) { return TwellerWD.isPhoto(f.name); }).sort(function (a, b) { return b.modified - a.modified; })[0];
@@ -2469,7 +2493,7 @@
             var t = (await TwellerWD.thumb(one).ready).taken, off = t ? t.getTime() - one.modified : 0, step15 = Math.round(off / 900000) * 900000;
             if (Math.abs(off - step15) < 120000 && Math.abs(step15) <= 26 * 3600000) l.shift = step15;
         } catch (e) { if (TwellerWD.gone(e)) throw e; }
-        return drive.lists[path] = l;
+        return l;
     }
     function whenOf(f, l) { return new Date(f.modified + (l.shift || 0)); }
 
@@ -2857,7 +2881,7 @@
                 var f = files[next++], dt = null;
                 try { dt = (await TwellerWD.thumb(f).ready).taken; }
                 catch (e) { if (TwellerWD.gone(e)) { lost = e; return; } }
-                items.push({ name: f.name, date: dt || (f.modified ? new Date(f.modified) : null), wdPath: f.path, file_: f, raw: f.kind === 'raw' });
+                items.push({ name: f.name, date: dt || (f.modified ? new Date(f.modified) : null), wdPath: f.path, file_: f, raw: f.kind === 'raw', rawFile: f.kind === 'raw' ? f : f.raw || null });
                 step(items.length);
             }
         }
@@ -2926,6 +2950,13 @@
             var card = el('<div class="card grp-card"><div class="grp__head"><span class="grp__title">' + nPhotos(n) + '</span><span class="grp__time">' +
                 esc((g.start ? fmtDateShort(dayOf(g.start)) + ' · ' : '') + fmtTime(g.start) + (fmtTime(g.end) !== fmtTime(g.start) ? '–' + fmtTime(g.end) : '')) + '</span></div>' +
                 '<div class="grp__pics"></div><div class="grp__who"></div><button class="btn">Add to Uploads</button><div class="grp__next"></div></div>');
+            g.raws = g.items.map(function (i) { return i.rawFile; }).filter(Boolean);
+            if (g.raws.length) {
+                var too = el('<label class="grp__raws"><input type="checkbox"><span><strong>Upload the RAWs too</strong><br>' + count(g.raws.length, 'file') + ', ' + fmtGB(g.raws.reduce(function (a, f) { return a + f.size; }, 0)) + '. Or only the client’s picks, later.</span></label>');
+                too.firstChild.checked = g.withRaws = localStorage.getItem('tb_raws_too') === '1';
+                too.firstChild.addEventListener('change', function () { g.withRaws = this.checked; localStorage.setItem('tb_raws_too', this.checked ? '1' : '0'); });
+                card.insertBefore(too, card.querySelector('.btn'));
+            }
             var pics = card.querySelector('.grp__pics'), who = card.querySelector('.grp__who'), btn = card.querySelector('.btn');
             g.client = fixed || g.client || clientFor(g);
 
@@ -2952,7 +2983,15 @@
             btn.addEventListener('click', async function () {
                 var change = who.querySelector('button');
                 if (change) change.disabled = true;   // the photos are going to this client now
-                await queueProofGroup(g, btn, g.client, card.querySelector('.grp__next'));
+                if (too) too.firstChild.disabled = true;
+                var next = card.querySelector('.grp__next'), rawsIn = 0;
+                if (g.withRaws) {
+                    btn.disabled = true;
+                    try { rawsIn = await queueRaws(g.client, g.raws, function (n) { btn.textContent = 'Adding RAW ' + n + ' of ' + g.raws.length; }); }
+                    catch (e) { toast('The RAWs were not added. ' + e.message, 6000); }
+                }
+                await queueProofGroup(g, btn, g.client, next);
+                if (rawsIn) next.appendChild(el('<p class="hint">' + count(rawsIn, 'RAW') + ' added to Uploads. They go straight from the drive, so upload them while the phone has both the drive and the internet.</p>'));
             });
             host.appendChild(card);
         });
@@ -3029,13 +3068,251 @@
             var go = el('<button class="btn btn--dark btn--sm">' + (way === 'cellular' ? 'Upload now on mobile data' : 'Open Uploads') + '</button>');
             go.addEventListener('click', async function () {
                 if (way !== 'cellular') return goToTab('queue');
-                var wait = (await qAll()).filter(function (i) { return i.status !== 'done'; });
+                var wait = (await qAll()).filter(function (i) { return i.status !== 'done' && i.type !== 'raw'; });
                 await startUpload(wait, await connectionType(), wait.reduce(function (a, i) { return a + (i.size || 0); }, 0));
                 if (state.up) goToTab('queue');
             });
             next.appendChild(go);
             if (way === 'cellular') next.appendChild(el('<p class="hint">Or leave them: they upload by themselves on Wi-Fi with internet, when the app is open.</p>'));
         }
+    }
+
+    // ═════════════════════════════════════════════════════════════
+    //  RAW FILES (from the drive straight to the photo storage)
+    // ═════════════════════════════════════════════════════════════
+
+    // They are far too big to keep on the phone, so Uploads only remembers where
+    // they are on the drive. Sending needs the drive and the internet together.
+
+    function rawStem(name) { return name.replace(/^.*\//, '').replace(/\.[^.]+$/, '').replace(/ \(\d+\)$/, '').toLowerCase(); }
+    function rawTime(d) { return d ? dayOf(d) + ' ' + [d.getHours(), d.getMinutes(), d.getSeconds()].map(function (n) { return String(n).padStart(2, '0'); }).join(':') : ''; }
+    function rawsLine(r) {
+        if (!r) return 'Full-size files for editing';
+        return r.picked ? r.ready + ' of the ' + r.picked + ' picked are uploaded' : r.count ? count(r.count, 'file') + ' uploaded' : 'Upload the client’s picks or the whole shoot';
+    }
+
+    /** The RAWs on the card, in its backups, in what the drive copied by itself and in the folder used last. One of each. */
+    async function rawsOnDrive(day) {
+        await TwellerWD.open();
+        if (!drive.home) drive.cards = await TwellerWD.cards(await TwellerWD.list('/'));
+        var noon = new Date(day + 'T12:00').getTime(), found = [], have = {};
+        async function add(path, deep) {
+            try {
+                var l = drive.lists[path];
+                if (!l || l.shift === undefined || deep) l = deep ? await setClock({ dirs: [], files: await TwellerWD.collect(path) }) : await loadGallery(path);
+                l.files.forEach(function (f) {
+                    if (!TwellerWD.isRaw(f.name)) return;
+                    var at = whenOf(f, l), key = [rawStem(f.name), f.size, Math.round(at.getTime() / 4000)].join('|');
+                    if (!have[key]) { have[key] = true; found.push(Object.assign({}, f, { at: at, kind: 'raw' })); }
+                });
+            } catch (e) { if (TwellerWD.gone(e)) throw e; }   // no such folder
+        }
+        for (var c of drive.cards) await add(c.path);
+        for (var n = -1; n <= 1; n++) await add(BACKUP + '/' + dayOf(new Date(noon + n * 86400000)));
+        await add('/Public/SD Card Imports', true);
+        var last = localStorage.getItem('tb_wd_last');
+        if (last && !onCard(last) && last.indexOf(BACKUP) !== 0) await add(last);
+        return found.sort(function (a, b) { return a.at - b.at || a.name.localeCompare(b.name); });
+    }
+
+    /** names: which photos. Cameras use names again, so the day counts too, give or take one. */
+    function rawsNamed(all, names, day) {
+        var want = {}, noon = new Date(day + 'T12:00').getTime();
+        names.forEach(function (n) { want[rawStem(n)] = n; });
+        var named = all.filter(function (f) { return want[rawStem(f.name)]; });
+        var near = named.filter(function (f) { return Math.abs(f.at.getTime() - noon) < 1.5 * 86400000; });
+        var files = near.length ? near : named, got = {};
+        files.forEach(function (f) { got[rawStem(f.name)] = true; });
+        return { files: files, otherDay: !near.length && named.length > 0, missing: Object.keys(want).filter(function (k) { return !got[k]; }).map(function (k) { return want[k]; }) };
+    }
+
+    /** The whole shoot: from the first to the last of its culling photos. Without any, all of that day. */
+    function rawsOfShoot(all, proofs, day) {
+        var some = rawsNamed(all, proofs, day).files, noon = new Date(day + 'T12:00').getTime();
+        if (!some.length) return { files: all.filter(function (f) { return dayOf(f.at) === day; }), wholeDay: true };
+        return { files: all.filter(function (f) { return f.at >= some[0].at && f.at <= some[some.length - 1].at || some.indexOf(f) !== -1; }) };
+    }
+
+    /** Into Uploads. Returns how many were added. */
+    async function queueRaws(session, files, step) {
+        var waiting = (await qAll()).filter(function (i) { return i.type === 'raw' && i.code === session.tracking_code && i.status !== 'done'; }).map(function (i) { return i.filename + i.size + i.taken; });
+        var added = 0;
+        for (var i = 0; i < files.length; i++) {
+            var f = files[i];
+            if (step) step(i + 1);
+            var t = rawTime((await TwellerWD.thumb(f).ready.catch(function (e) { if (TwellerWD.gone(e)) throw e; return {}; })).taken);
+            if (waiting.indexOf(f.name + f.size + t) !== -1) continue;
+            await qPut({ type: 'raw', code: session.tracking_code, client: session.client_name, day: session.session_date, filename: f.name, wdPath: f.path, size: f.size, taken: t, status: 'pending', auto: true, addedAt: Date.now() });
+            added++;
+        }
+        refreshBadge();
+        return added;
+    }
+
+    /** One RAW, drive to storage. What went wrong is marked: e.network, or e.drive when the drive is the trouble. */
+    async function sendRaw(item, up) {
+        try {
+            if (!up.drive) { await TwellerWD.open(); up.drive = true; }
+            // The card may have been changed since: then this name can be another photo.
+            var here = await TwellerWD.taken(item.wdPath).catch(function (e) { if (TwellerWD.gone(e)) throw e; return null; });
+            if (!here || here.size !== item.size || rawTime(here.at) !== item.taken) {
+                var other = null;
+                for (var f of rawsNamed(up.raws || (up.raws = await rawsOnDrive(item.day)), [item.filename], item.day).files) {
+                    if (f.size === item.size && rawTime((await TwellerWD.taken(f.path)).at) === item.taken) { other = f; break; }
+                }
+                if (!other) throw new Error('This RAW is not on the drive now. Put the card back in, then try again.');
+                item.wdPath = other.path;
+            }
+        } catch (e) { if (e.code && e.code !== 'error') e.drive = true; throw e; }
+
+        var r = await TwellerApi.startRaw(item.code, item.filename, item.size, item.taken);
+        if (r.already) return { already: true };
+        up.part = 0;
+        try {
+            await TwellerWD.upload(item.wdPath, r.url, function (done) { up.part = done / item.size; paintUp(); });
+        } catch (e) {
+            if (e.code === 'net' || e.code === 'again') e.network = true;
+            else if (e.code === 'stopped') { up.stop = up.stop || 'user'; e.network = true; }
+            else if (TwellerWD.gone(e)) e.drive = true;
+            throw e;
+        } finally { up.part = 0; }
+        await TwellerApi.rawDone(item.code, r.id);
+        return {};
+    }
+
+    function renderRaws(session) {
+        var code = session.tracking_code, mine = currentScreen(), day = session.session_date;
+        view.innerHTML = '';
+        var screen = el('<div class="screen dark"></div>');
+        screen.appendChild(topbar('RAW files — ' + session.client_name));
+        var wrap = el('<div class="wrap"></div>'), top = el('<div class="rawtop"><div class="spin"></div></div>'), body = el('<div></div>'), bar = el('<div class="sp-bar" hidden><div class="sp-bar__note" style="display:flex; justify-content:space-between;"><span></span><button class="link">Select all</button></div><button class="btn"></button></div>');
+        wrap.appendChild(top);
+        wrap.appendChild(body);
+        screen.appendChild(wrap);
+        screen.appendChild(bar);
+        view.appendChild(screen);
+        var info = null, all = null, picksOnly = null;
+
+        (async function load() {
+            try { info = await TwellerApi.fetchRaws(code); }
+            catch (e) {
+                // No internet: what the phone kept about this client still says what was picked.
+                var kept = (TwellerApi.cachedSessionDetail(code) || {}).data;
+                if (!e.network || !kept) {
+                    if (currentScreen() === mine) top.innerHTML = '<p class="empty">' + (/HTTP 404|No route/i.test(e.message) ? 'Your website needs the Tweller Bookings plugin 3.94.0 or later.' : 'Could not load this.<br>' + esc(e.message)) + '</p>';
+                    return;
+                }
+                info = { summary: Object.assign({ on: true, count: 0, bytes: 0, picked: 0, ready: 0 }, kept.raws), files: [], picks: (kept.selections || []).map(function (s) { return s.filename; }), proofs: [], offline: true };
+            }
+            if (currentScreen() !== mine) return;
+            paintTop();
+            if (info.summary.on) look();
+        })();
+
+        function paintTop() {
+            var s = info.summary, pct = s.picked ? Math.round(100 * s.ready / s.picked) : s.count ? 100 : 0;
+            top.innerHTML = '<div class="rawtop__num">' + (s.picked ? s.ready + '<small> of ' + s.picked + '</small>' : s.count) + '</div>' +
+                '<div class="rawtop__txt">' + (s.picked ? 'picked photos have their RAW uploaded' : s.count === 1 ? 'RAW uploaded' : 'RAWs uploaded') + '</div>' +
+                '<div class="progress"><div class="progress__bar" style="width:' + pct + '%"></div></div>' +
+                (s.count ? '<p class="hint">' + count(s.count, 'file') + ', ' + fmtGB(s.bytes) + ' in your photo storage. In Lightroom: Library, Plug-in Extras, Get RAW Files. <button class="link">Remove them</button></p>' : '') +
+                (!s.on ? '<p class="hint">RAW files need your photo storage. Switch it on in your website under Tweller Bookings, Photo Storage.</p>' : '');
+            var rm = top.querySelector('.link');
+            if (rm) rm.addEventListener('click', async function () {
+                if (!confirm('Remove ' + count(s.count, 'RAW file') + ' of ' + session.client_name + ' from your photo storage? Do this when they are safely on your computer.')) return;
+                rm.disabled = true;
+                try { await TwellerApi.removeRaws(code); toast('Removed.'); renderRaws(session); } catch (e) { rm.disabled = false; toast(e.message, 5000); }
+            });
+        }
+
+        async function look() {
+            bar.hidden = true;
+            if (!TwellerWD.available()) { body.innerHTML = '<p class="empty">Only the installed app can open the drive.</p>'; return; }
+            body.innerHTML = '<div class="spin"></div><p class="empty">Looking for the RAWs on the drive</p>';
+            try { all = await rawsOnDrive(day); }
+            catch (e) {
+                if (currentScreen() !== mine) return;
+                body.innerHTML = '';
+                body.appendChild(driveProblem(e, look));
+                return;
+            }
+            if (currentScreen() === mine) paint();
+        }
+
+        function paint() {
+            if (picksOnly === null) picksOnly = info.picks.length > 0;
+            var up = {}, picked = new Map();
+            info.files.forEach(function (f) { up[rawStem(f.name) + '|' + f.size + '|' + (f.taken || '')] = true; });
+            var set = picksOnly ? rawsNamed(all, info.picks, day) : rawsOfShoot(all, info.proofs, day);
+            body.innerHTML = '';
+            bar.hidden = true;
+            var seg = el('<div class="dviews"><div class="dseg" role="group" aria-label="Which RAWs"><button aria-pressed="' + picksOnly + '">Client’s picks' + (info.picks.length ? ' · ' + info.picks.length : '') + '</button><button aria-pressed="' + !picksOnly + '">Whole shoot</button></div></div>');
+            [].forEach.call(seg.querySelectorAll('button'), function (b, i) { b.addEventListener('click', function () { picksOnly = !i; paint(); }); });
+            body.appendChild(seg);
+
+            var say = picksOnly && !info.picks.length ? esc(session.client_name) + ' has not chosen yet. Their picks show here once they have.'
+                : !set.files.length ? 'None of ' + (picksOnly ? 'the picked photos’' : 'this shoot’s') + ' RAWs are on the drive. Put the camera’s card in, or open the folder they are in under Drive, then come back.'
+                : set.otherDay ? 'These were taken on ' + esc(dayLabel(set.files[0].at)) + ', not on the day of the booking. Check that they are the right photos.'
+                : set.wholeDay ? 'All RAWs of ' + esc(dayLabel(new Date(day + 'T12:00'))) + '. Tap the ones that belong to someone else to leave them out.' : '';
+            if (say) body.appendChild(el('<p class="hint">' + say + '</p>'));
+            if (picksOnly && set.files.length && set.missing.length) body.appendChild(el('<p class="hint">Not on the drive: ' + esc(set.missing.slice(0, 12).join(', ')) + (set.missing.length > 12 ? ' and ' + (set.missing.length - 12) + ' more' : '') + '</p>'));
+            if (!set.files.length) return;
+
+            var grid = el('<div class="dgrid dgrid--pick"><div class="gal-grid"></div></div>');
+            set.files.forEach(function (f) {
+                var t = f._el = el('<button class="gal-thumb dtile" aria-label="' + esc(f.name + ', ' + fmtTime(f.at)) + '"><span class="dtile__pic">' + ICONS.gallery + '</span><span class="gal-thumb__check">✓</span></button>');
+                t._file = f;
+                f.isUp = function (taken) { return up[rawStem(f.name) + '|' + f.size + '|' + rawTime(taken)] || up[rawStem(f.name) + '|' + f.size + '|']; };
+                picked.set(f.path, f);
+                t.addEventListener('click', function () { if (f.done) return; if (picked.has(f.path)) picked.delete(f.path); else picked.set(f.path, f); sync(); });
+                grid.firstChild.appendChild(t);
+                // Up already: marked, and not sent again
+                if (info.files.length) TwellerWD.thumb(f).ready.then(function (p) {
+                    if (!f.isUp(p.taken)) return;
+                    f.done = true;
+                    picked.delete(f.path);
+                    t.appendChild(el('<span class="dtile__tag dtile__tag--up">Uploaded</span>'));
+                    t.querySelector('.gal-thumb__check').remove();
+                    sync();
+                }, function () {});
+            });
+            body.appendChild(grid);
+            fillThumbs(grid, body);
+            var note = bar.querySelector('span'), every = bar.querySelector('.link'), go = bar.querySelector('.btn').cloneNode(false);
+            bar.querySelector('.btn').replaceWith(go);   // without the last set's click
+            every.onclick = function () {
+                var open = set.files.filter(function (f) { return !f.done; });
+                if (picked.size === open.length) picked.clear(); else open.forEach(function (f) { picked.set(f.path, f); });
+                sync();
+            };
+            go.addEventListener('click', async function () {
+                var files = set.files.filter(function (f) { return picked.has(f.path); });
+                go.disabled = true;
+                try { await queueRaws(session, files, function (n) { go.textContent = 'Adding ' + n + ' of ' + files.length; }); }
+                catch (e) { toast(e.message, 5000); sync(); return; }
+                sync();
+                await startRaws(code);
+            });
+            function sync() {
+                var bytes = 0, open = set.files.filter(function (f) { return !f.done; });
+                set.files.forEach(function (f) { var on = picked.has(f.path); if (on) bytes += f.size; f._el.classList.toggle('gal-thumb--selected', on); f._el.setAttribute('aria-pressed', String(on)); });
+                bar.hidden = !open.length;
+                note.textContent = picked.size ? count(picked.size, 'RAW') + ' · ' + fmtGB(bytes) : 'Tap the ones you want.';
+                every.textContent = picked.size === open.length ? 'Clear' : 'Select all';
+                go.textContent = 'Upload ' + count(picked.size, 'RAW');
+                go.disabled = !picked.size;
+            }
+            sync();
+        }
+    }
+
+    /** Start on the RAWs that wait for this client, or say what is needed. */
+    async function startRaws(code) {
+        var wait = (await qAll()).filter(function (i) { return i.type === 'raw' && i.status !== 'done' && (!code || i.code === code); }), way = await connectionType();
+        if (!wait.length) { toast('These are in your photo storage already.'); return; }
+        if (state.up) { toast('Added to Uploads. They go after what is uploading now.', 5000); return; }
+        if (way === 'none') { toast('Saved in Uploads. RAWs need the drive and the internet at the same time: turn on mobile data, or connect the drive to your home Wi-Fi.', 8000); return; }
+        await startUpload(wait, way, wait.reduce(function (a, i) { return a + i.size; }, 0));
+        if (state.up) goToTab('queue');
     }
 
     // ═════════════════════════════════════════════════════════════
@@ -5575,6 +5852,10 @@
         var items = await qAll();
         var pending = items.filter(function (i) { return i.status !== 'done'; });
         function isFullSize(i) { return i.type === 'gallery' || i.type === 'original'; }
+        function bytes(a) { return a.reduce(function (n, i) { return n + (i.size || 0); }, 0); }
+        // RAWs are apart: they are big, and only go while the drive is there too
+        var raws = pending.filter(function (i) { return i.type === 'raw'; });
+        pending = pending.filter(function (i) { return i.type !== 'raw'; });
         var proofBytes = pending.filter(function (i) { return !isFullSize(i); }).reduce(function (a, i) { return a + (i.size || 0); }, 0);
         var galleryBytes = pending.filter(isFullSize).reduce(function (a, i) { return a + (i.size || 0); }, 0);
         var conn = await connectionType();
@@ -5601,8 +5882,9 @@
         var waits = pending.filter(function (i) { return i.auto; }).length;
         wrap.appendChild(el(
             '<div class="q-summary">' +
-                '<strong>' + pending.length + '</strong> files waiting · exactly <strong>' + fmtMB(proofBytes + galleryBytes) + '</strong>' +
+                (pending.length || !raws.length ? '<strong>' + pending.length + '</strong> files waiting · exactly <strong>' + fmtMB(proofBytes + galleryBytes) + '</strong>' : '') +
                 (proofBytes && galleryBytes ? '<br>' + fmtMB(proofBytes) + ' proofs and previews · ' + fmtMB(galleryBytes) + ' full quality' : '') +
+                (raws.length ? (pending.length ? '<br>' : '') + '<strong>' + raws.length + '</strong> RAWs waiting · <strong>' + fmtGB(bytes(raws)) + '</strong>. They need the drive and the internet together.' : '') +
                 '<br>Connection: <strong>' + connLabel + '</strong>' +
                 (state.settings.wifiOnly ? ' · Wi-Fi-only is ON' : '') +
                 (waits && conn !== 'wifi' ? '<br>' + (waits === pending.length ? 'They upload' : waits + ' of them upload') + ' by themselves when this phone is on Wi-Fi with internet and the app is open.' : '') +
@@ -5620,7 +5902,7 @@
         Object.keys(groups).forEach(function (key) {
             var arr = groups[key];
             var first = arr[0];
-            var typeLabel = { gallery: 'Gallery · full quality', preview: 'White background previews', original: 'White background originals · full quality' }[first.type] || 'Culling proofs';
+            var typeLabel = { gallery: 'Gallery · full quality', preview: 'White background previews', original: 'White background originals · full quality', raw: 'RAW files' }[first.type] || 'Culling proofs';
             listCard.appendChild(el(
                 '<div class="card__title" style="margin:10px 0 4px;">' + esc(first.client || first.code) +
                 ' — ' + esc(typeLabel) + ' (' + arr.length + ')</div>'
@@ -5638,10 +5920,18 @@
         if (pending.length) {
             var startBtn = el('<button class="btn" id="q-start">Upload ' + pending.length + ' files now</button>');
             startBtn.addEventListener('click', async function () {
-                if (state.up) { state.up.stop = 'user'; paintUp(); }
+                if (state.up) stopUp();
                 else startUpload(pending, await connectionType(), proofBytes + galleryBytes);
             });
             wrap.appendChild(startBtn);
+        }
+        if (raws.length) {
+            var rawBtn = el('<button class="btn' + (pending.length ? ' btn--dark' : '') + '" id="' + (pending.length ? 'q-raws' : 'q-start') + '">Upload ' + count(raws.length, 'RAW') + ' · ' + fmtGB(bytes(raws)) + '</button>');
+            rawBtn.addEventListener('click', async function () {
+                if (state.up) { stopUp(); return; }
+                startUpload(raws, await connectionType(), bytes(raws));
+            });
+            if (!state.up || !pending.length) wrap.appendChild(rawBtn);
         }
 
         // What comes next, for each client whose photos are all up
@@ -5738,14 +6028,21 @@
         sendAll(pending, conn === 'cellular', false);
     }
 
+    function stopUp() {
+        state.up.stop = 'user';
+        if (state.up.part !== undefined) TwellerWD.stopUpload();
+        paintUp();
+    }
+
     /** What came from the drive or was added without internet goes by itself on Wi-Fi with internet. Never on mobile data. */
     async function autoSend() {
         if (state.up || await connectionType() !== 'wifi') return;
-        var items = (await qAll()).filter(function (i) { return i.auto && i.status === 'pending'; });
+        var items = (await qAll()).filter(function (i) { return i.auto && i.status === 'pending' && (i.type !== 'raw' || TwellerWD.isOpen()); });
         if (items.length && !state.up) sendAll(items, false, true);
     }
 
-    function sendOne(item) {
+    function sendOne(item, up) {
+        if (item.type === 'raw') return sendRaw(item, up);
         if (item.type === 'gallery') return TwellerApi.uploadGalleryPhoto(item.code, item.blob, item.filename);
         if (item.type === 'preview') return TwellerApi.uploadOriginalPreview(item.code, item.blob, item.filename);
         if (item.type === 'original') return TwellerApi.uploadOriginal(item.code, item.blob, item.filename);
@@ -5761,6 +6058,8 @@
             else if (way === 'cellular' && !mobileOk) up.stop = 'mobile';
             return !up.stop;
         }
+        // What clients are waiting for goes before the RAWs
+        items = items.filter(function (i) { return i.type !== 'raw'; }).concat(items.filter(function (i) { return i.type === 'raw'; }));
         items.forEach(function (i) { i.status = 'pending'; delete i.error; });
         TwellerWD.awake(true);
         paintUp();
@@ -5774,19 +6073,22 @@
                         if (!onSite[item.code] || go > 1) onSite[item.code] = await TwellerApi.proofFilenames(item.code).catch(function (e) { if (e.network) throw e; return []; });
                         if (onSite[item.code].indexOf(item.filename) !== -1) { item.status = 'done'; if (go === 1) already++; else ok++; break; }
                     }
-                    sent = await sendOne(item);
+                    sent = await sendOne(item, up);
                     item.status = 'done';
-                    ok++;
+                    if (sent && sent.already) already++; else ok++;
                     if (sent && sent.stored === 'server') onServer++;
                     break;
                 } catch (e) {
-                    if (!e.network) { item.status = 'error'; item.error = e.message; failed++; break; }
+                    if (e.drive) { up.stop = up.stop || 'drive'; break; }
+                    if (!e.network || (go === 3 && e.code === 'again')) { item.status = 'error'; item.error = e.message; failed++; break; }
+                    if (up.stop) break;
                     if (go < 3) await new Promise(function (r) { setTimeout(r, 2500 * go); });
                     else up.stop = up.stop || 'net';
                     if (go < 3 && !await allowed()) break;
                 }
             }
-            if (item.status !== 'pending') await qPut(item);
+            if (item.type === 'raw' && item.status === 'done') await qDelete(item.id);   // nothing more to do for these
+            else if (item.status !== 'pending') await qPut(item);
             paintUp(item);
             refreshBadge();
             if (up.stop) break;
@@ -5797,9 +6099,10 @@
         var left = items.filter(function (i) { return i.status === 'pending'; }).length, who = items[0].client;
         var one = who && items.every(function (i) { return i.client === who; });
         if (ok || already || failed || !quiet) {
-            toast((ok ? nPhotos(ok) + ' uploaded' + (one ? ' for ' + who : '') + '. ' : '') + (already ? already + ' already on the website. ' : '') +
+            var raw = items.every(function (i) { return i.type === 'raw'; });
+            toast((ok ? (raw ? count(ok, 'RAW') : nPhotos(ok)) + ' uploaded' + (one ? ' for ' + who : '') + '. ' : '') + (already ? already + (raw ? ' already in your photo storage. ' : ' already on the website. ') : '') +
                 (failed ? failed + ' failed. Open Uploads to try again. ' : '') +
-                (left ? left + (up.stop === 'user' ? ' left in Uploads.' : up.stop === 'mobile' ? ' waiting for Wi-Fi.' : ' waiting: no internet.') : ''), 5000);
+                (left ? left + (up.stop === 'user' ? ' left in Uploads.' : up.stop === 'mobile' ? ' waiting for Wi-Fi.' : up.stop === 'drive' ? ' waiting for the drive.' : ' waiting: no internet.') : ''), 5000);
         }
         if (onServer) warnOnServer(onServer);
         if (activeTabName() === 'queue' && !navStack.length) renderQueue();
@@ -5814,8 +6117,8 @@
             var st = document.getElementById('q-' + item.id);
             if (st) { st.className = 'q-item__st q-item__st--' + item.status; st.textContent = item.status.toUpperCase(); }
         }
-        if (bar) bar.style.width = Math.round(up.at / up.of * 100) + '%';
-        if (btn) btn.textContent = up.stop === 'user' ? 'Stopping...' : 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of + ' · Stop';
+        if (bar) bar.style.width = Math.round((up.at + (up.part || 0)) / up.of * 100) + '%';
+        if (btn) btn.textContent = up.stop === 'user' ? 'Stopping...' : 'Uploading ' + Math.min(up.at + 1, up.of) + ' of ' + up.of + (up.part ? ' · ' + Math.floor(up.part * 100) + '%' : '') + ' · Stop';
     }
 
     // Uploads that reached the website but not the bucket. Only worth saying
@@ -5857,7 +6160,8 @@
                 '<div class="tree-stats"><span><strong>' + num(c.s3) + '</strong>in storage</span><span><strong>' + num(c.local) + '</strong>on the website</span><span><strong>' + (d.free === null ? '—' : gb(d.free)) + '</strong>free on the website</span></div>' +
                 '<div class="progress"><div class="progress__bar" style="width:' + pct + '%"></div></div>' +
                 line('Culling photos', cu.s3, cu.local) + line('Gallery photos', c.s3 - cu.s3, c.local - cu.local) +
-                (c.s3_bytes ? '<div class="kv"><span class="kv__k">Space used in storage</span><span class="kv__v">' + gb(c.s3_bytes) + '</span></div>' : '') +
+                (c.raws && c.raws.count ? '<div class="kv"><span class="kv__k">RAW files</span><span class="kv__v">' + num(c.raws.count) + ' in storage<br>' + gb(c.raws.bytes) + '</span></div>' : '') +
+                (c.s3_bytes ? '<div class="kv"><span class="kv__k">Space used by photos</span><span class="kv__v">' + gb(c.s3_bytes) + '</span></div>' : '') +
                 '<p class="hint st-note"></p>';
             card.querySelector('.st-note').textContent = note || (!d.active ? 'New photos are kept on the website. Switch storage on in your website under Tweller Bookings > Photo Storage.'
                 : running ? 'Moving now. ' + num(moved) + ' moved so far. Keep this screen open.'
@@ -6189,6 +6493,7 @@
             '<strong>Home</strong> shows what needs you. Open a client to see everything about the shoot.<br><br>' +
             '<strong>Drive</strong> shows your camera’s SD card and what is on your My Passport, by date. Back the card up to the drive, send photos for culling, or save them to the phone.<br><br>' +
             '<strong>Upload for Culling</strong> — after the shoot: watermarked proofs the client picks from.<br><br>' +
+            '<strong>RAW files</strong> — on the client’s screen: once they have picked, upload the RAWs of their picks, or the whole shoot, from the drive to your photo storage. In Lightroom, <strong>Get RAW Files</strong> brings them in.<br><br>' +
             '<strong>Deliver to Gallery</strong> — after editing: finished photos at full quality (export from Lightroom Mobile first).<br><br>' +
             'Every upload sits in <strong>Uploads</strong> with an exact MB count. Without internet they wait on this phone. Photos from the drive go by themselves on Wi-Fi with internet, and never on mobile data unless you say so.</p></div>'
         ));

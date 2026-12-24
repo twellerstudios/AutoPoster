@@ -4,6 +4,7 @@
 #   tests/drive-test.sh peek                 the finder of small pictures inside photos; needs no server
 #   tests/drive-test.sh open HOST [USER PASS]   what connecting says (HOST may be "")
 #   tests/drive-test.sh drop HOST            stop the server when told to, then start it
+#   tests/drive-test.sh cloud HOST URL       send photos from the drive to tests/fake-bucket.php at URL
 #   tests/drive-test.sh serve PORT           the app's calls over HTTP, to try its pages in a browser
 # HOST needs an SMB server with a "Public" share guests can read. The libraries
 # are the ones the app build uses, so build the app once first.
@@ -18,5 +19,5 @@ for jar in "jcifs-ng-$V.jar" 'bcprov-jdk15on-1.69.jar' 'slf4j-api-1.7.3*.jar'; d
   [ -n "$f" ] || { echo "Missing $jar. Build the app first: bash scripts/build-apk.sh"; exit 1; }
   CP="$CP:$f"
 done
-"$JDK/bin/javac" -nowarn -encoding UTF-8 -cp "$CP" -d "$OUT" mobile/native/{DriveClient,DriveStream,PhotoPeek}.java tests/DriveTest.java
+"$JDK/bin/javac" -nowarn -encoding UTF-8 -cp "$CP" -d "$OUT" mobile/native/{CloudPut,DriveClient,DriveStream,PhotoPeek}.java tests/DriveTest.java
 LC_ALL=C.UTF-8 "$JDK/bin/java" -cp "$CP" com.twellerstudios.bookings.DriveTest "$@"

@@ -232,9 +232,12 @@ class TwellerFlow2_Gallery {
      * $file is a standard $_FILES entry (or REST file params entry).
      * $original_id files it under Originals, as the edit of that white
      * background preview (an earlier edit of the same one is replaced).
+     * $by_code names it after the shoot: 20-December-2026-JaneDoe-Mini-001.jpg.
+     * $source_name is what it was called before ($file's own name when empty),
+     * $source_id Lightroom's own id for the photo, when it comes from there.
      * Returns array( 'ok', 'photo_id', 'filename' ) or WP_Error.
      */
-    public static function save_photo_file( $session, $file, $original_id = 0 ) {
+    public static function save_photo_file( $session, $file, $original_id = 0, $by_code = false, $source_name = '', $source_id = '' ) {
         $session_code = $session->tracking_code;
 
         if ( $file['error'] !== UPLOAD_ERR_OK ) {
@@ -263,6 +266,17 @@ class TwellerFlow2_Gallery {
         $filename = sanitize_file_name( $file['name'] );
         $dest     = $gallery_dir . '/' . $filename;
 
+        // One at a time from here until the file is in place, so two uploads
+        // at once are never given the same name.
+        global $wpdb;
+        $lock = 'tf2_album_' . $wpdb->prefix . $session->id;
+        $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 15)', $lock ) );
+        if ( $by_code ) {
+            $source_name = $source_name ?: sanitize_text_field( $file['name'] );
+            $filename    = self::name_by_code( $session, $gallery_dir, strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) ) ?: 'jpg', $source_id ?: $source_name, (bool) $original_id );
+            $dest        = $gallery_dir . '/' . $filename;
+        }
+
         // Avoid overwrites
         $i = 1;
         // (Checks the gallery's records too: photos moved to the storage
@@ -274,7 +288,9 @@ class TwellerFlow2_Gallery {
             $i++;
         }
 
-        if ( ! move_uploaded_file( $file['tmp_name'], $dest ) ) {
+        $moved = move_uploaded_file( $file['tmp_name'], $dest );
+        $wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+        if ( ! $moved ) {
             return new WP_Error( 'move_failed', 'Could not save uploaded file', array( 'status' => 500 ) );
         }
 
@@ -284,6 +300,12 @@ class TwellerFlow2_Gallery {
 
         // Store in database
         $photo_id = self::insert_photo( $session->id, $session_code, $filename );
+
+        // Remembered so the same photo can be recognised if it is picked again.
+        // On its own, so a missing column can never cost the photo its record.
+        if ( $by_code && $photo_id ) {
+            $wpdb->update( $wpdb->prefix . 'tweller_gallery_photos', array( 'source_name' => mb_substr( $source_name, 0, 255 ) ), array( 'id' => $photo_id ) );
+        }
 
         if ( $original_id && $photo_id ) {
             global $wpdb;
@@ -361,7 +383,7 @@ class TwellerFlow2_Gallery {
             return new WP_Error( 'no_file', 'No photo file provided', array( 'status' => 400 ) );
         }
 
-        $result = self::save_photo_file( $session, $files['photo'], $original_id );
+        $result = self::save_photo_file( $session, $files['photo'], $original_id, (bool) $request->get_param( 'name_by_code' ), sanitize_text_field( (string) $request->get_param( 'source_name' ) ), sanitize_text_field( (string) $request->get_param( 'source_id' ) ) );
         if ( is_wp_error( $result ) ) {
             return $result;
         }
@@ -710,6 +732,37 @@ class TwellerFlow2_Gallery {
         return rest_ensure_response( array( 'ok' => true ) );
     }
 
+    /**
+     * The next name in the album: {shoot code}-001.jpg, -002...
+     *
+     * Likes and cached pictures go by file name, so a number is never given
+     * to another photo, even after the first one is deleted. The same photo
+     * ($who) gets its old number back when it is uploaded again.
+     * Call it with the album locked.
+     */
+    private static function name_by_code( $session, $dir, $ext, $who, $original ) {
+        $base   = sanitize_file_name( $session->tracking_code . ( $original ? '-Original' : '' ) );
+        $option = 'tweller_album_numbers_' . $session->id . ( $original ? '_originals' : '' );
+        wp_cache_delete( $option, 'options' );        // another upload may just have changed it
+        wp_cache_delete( 'notoptions', 'options' );
+        $used   = array_merge( array( 'top' => 0, 'by' => array() ), (array) get_option( $option, array() ) );
+
+        $taken = array();
+        foreach ( self::get_photos( $session->id ) as $p ) {
+            if ( preg_match( '/^' . preg_quote( $base, '/' ) . '-(\d{1,6})\.\w+$/i', $p->filename, $m ) ) $taken[ (int) $m[1] ] = true;
+        }
+        $who = md5( $who );
+        $n   = (int) ( $used['by'][ $who ] ?? 0 );
+        if ( ! $n || isset( $taken[ $n ] ) || file_exists( sprintf( '%s/%s-%03d.%s', $dir, $base, $n, $ext ) ) ) {
+            $n = max( array_merge( array( (int) $used['top'] ), array_keys( $taken ) ) );
+            do { $n++; } while ( file_exists( sprintf( '%s/%s-%03d.%s', $dir, $base, $n, $ext ) ) );
+        }
+        $used['by'][ $who ] = $n;
+        $used['top']        = max( (int) $used['top'], $n );
+        update_option( $option, $used, false );
+        return sprintf( '%s-%03d.%s', $base, $n, $ext );
+    }
+
     // ── Get Filenames (for watcher dedup) ───────────────
 
     public static function rest_get_filenames( $request ) {
@@ -721,16 +774,20 @@ class TwellerFlow2_Gallery {
 
         $photos = self::get_photos( $session->id );
         $filenames = array();
+        $count = 0;
         $want = sanitize_key( (string) $request->get_param( 'category' ) );
         foreach ( $photos as $photo ) {
             if ( ( $photo->category ?? '' ) !== $want ) continue;
+            $count++;
             $filenames[] = $photo->filename;
+            // What it was called before it was named after the shoot
+            if ( ( $photo->source_name ?? '' ) !== '' ) $filenames[] = $photo->source_name;
         }
 
         return rest_ensure_response( array(
             'ok'        => true,
             'filenames' => $filenames,
-            'count'     => count( $filenames ),
+            'count'     => $count,
         ));
     }
 
@@ -746,6 +803,7 @@ class TwellerFlow2_Gallery {
             session_id bigint(20) unsigned NOT NULL,
             session_code varchar(120) NOT NULL,
             filename varchar(255) NOT NULL,
+            source_name varchar(255) NOT NULL DEFAULT '',
             sort_order int DEFAULT 0,
             uploaded_at datetime DEFAULT CURRENT_TIMESTAMP,
             storage varchar(10) NOT NULL DEFAULT 'local',

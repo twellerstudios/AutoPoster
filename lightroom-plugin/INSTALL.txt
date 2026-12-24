@@ -1,13 +1,23 @@
-Tweller Bookings: White Background Sets
-================================================
+Tweller Bookings
+================
 
 INSTALL / UPDATE:
 1. Close Lightroom. Replace your "TwellerBookings.lrplugin" folder with this one.
-2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.7.0.
+2. Open Lightroom. File > Plug-in Manager should show Tweller Bookings 2.8.0.
+
+EXPORT AN ALBUM:
+1. Select the finished photos. File > Export > Tweller Bookings.
+2. Type the client's name in "Search by name". The shoots appear underneath as
+   you type; click the right one. The shoot code fills in by itself.
+   With nothing typed, the shoot closest to the photos' own date is first.
+3. Export. The files are named after the shoot code (shoot-code-001.jpg,
+   -002...) at JPEG quality 100, in the album and in your local folder.
+   Culling proofs and white background previews keep the camera names and stay
+   small: the client's choices are matched to your photos by name.
 
 SELL THE FULL SET:
 1. Select the whole shoot. File > Export > Tweller Bookings.
-2. Load sessions and pick the client.
+2. Search for the client's name and click the shoot.
 3. Upload to: "White background set - low-res previews the client can buy".
    Photos go up small; the website adds the watermark along the bottom.
 

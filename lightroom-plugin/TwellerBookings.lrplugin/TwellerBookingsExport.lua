@@ -3,7 +3,8 @@
 
     Exports photos straight from Lightroom to the Tweller Bookings WP
     gallery (no watcher needed). Supports:
-      - Picking an existing session (loaded from the website)
+      - Finding the shoot by client name as you type
+      - Naming an album's files after the shoot code, at quality 100
       - Creating a session on the fly for last-minute / walk-in shoots
       - Optional local export copy
       - Auto-advancing the session to "delivered" (sends the delivery email)
@@ -19,6 +20,9 @@ local LrLogger        = import 'LrLogger'
 local LrStringUtils   = import 'LrStringUtils'
 local LrColor         = import 'LrColor'
 local LrPrefs         = import 'LrPrefs'
+local LrApplication   = import 'LrApplication'
+local LrDate          = import 'LrDate'
+local Json            = require 'Json'
 
 local logger = LrLogger( 'TwellerBookings' )
 logger:enable( 'logfile' )
@@ -119,91 +123,238 @@ local function resolveSiteUrl( siteUrl )
     return entered
 end
 
---- Parse a JSON array of session objects into popup items
-local function parseSessionList( body )
-    local sessions = {}
-    local in_string = false
-    local depth = 0
-    local obj_start = 1
+--------------------------------------------------------------------------------
+-- The shoot list
+--------------------------------------------------------------------------------
 
-    for i = 1, #body do
-        local char = body:sub( i, i )
+local LIST_LIMIT = 300        -- the website sends at most this many at once
+local shoots     = {}         -- every shoot known to the open dialog
+local shootByCode = {}
+local photoDay   = nil        -- the day the chosen photos were taken, YYYY-MM-DD
+local typing     = 0          -- goes up with every key, so only the last one asks the website
+local loading    = 0
+local loaded     = false      -- until then the list says it is loading, or what went wrong
 
-        if char == '"' and ( i == 1 or body:sub( i - 1, i - 1 ) ~= '\\' ) then
-            in_string = not in_string
-        elseif not in_string then
-            if char == '{' then
-                if depth == 0 then obj_start = i end
-                depth = depth + 1
-            elseif char == '}' then
-                depth = depth - 1
-                if depth == 0 then
-                    local obj_str = body:sub( obj_start, i )
-                    local code = jsonValue( obj_str, 'tracking_code' )
-                    local name = jsonValue( obj_str, 'client_name' )
-                    local stage = jsonValue( obj_str, 'current_stage' )
-                    local date = jsonValue( obj_str, 'session_date' )
-                    if code and name then
-                        sessions[#sessions + 1] = {
-                            title = name .. " — " .. ( date or "no date" ) .. "  [" .. ( stage or "" ) .. "]",
-                            value = code,
-                        }
-                    end
-                end
-            end
-        end
-    end
-    return sessions
+local MONTHS = { 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec' }
+
+local function niceDate( day )
+    local y, m, d = tostring( day or '' ):match( '^(%d%d%d%d)%-(%d%d)%-(%d%d)' )
+    if not y or not MONTHS[tonumber( m )] then return 'no date' end
+    return tonumber( d ) .. ' ' .. MONTHS[tonumber( m )] .. ' ' .. y
 end
 
---- Fetch sessions from WordPress for the session picker.
---- Returns sessions table + error message (nil on success).
-local function fetchSessions( siteUrl, apiKey )
-    if siteUrl == "" then
-        return {}, "Enter your website URL first."
+local function dayTime( day )
+    local y, m, d = tostring( day or '' ):match( '^(%d%d%d%d)%-(%d%d)%-(%d%d)' )
+    return y and os.time { year = tonumber( y ), month = tonumber( m ), day = tonumber( d ), hour = 12 }
+end
+
+--- Albums are named after the shoot; proofs and previews keep the camera's
+--- names, because the client's choices are matched to the photos by name.
+local function isAlbum( target )
+    return target ~= 'culling' and target ~= 'previews'
+end
+
+local function albumBase( code, target )
+    code = trim( code ):gsub( '[^%w%-_]', '' )
+    if code == '' then return nil end
+    return code .. ( target == 'originals' and '-Original' or '' )
+end
+
+local function albumName( base, number )
+    return string.format( '%s-%03d.jpg', base, number )
+end
+
+--- Ask the website for shoots: all of them, or those matching a search.
+--- Returns the rows, or nil and what went wrong.
+local function fetchShoots( siteUrl, apiKey, search )
+    local url = apiBase( siteUrl ) .. "/automation/sessions?range=all"
+        .. ( search and "&search=" .. urlencode( search ) or "" )
+        .. "&api_key=" .. urlencode( apiKey )
+    local body, hdrs = LrHttp.get( url, {
+        { field = "Authorization", value = "Bearer " .. apiKey },
+        { field = "Accept",        value = "application/json" },
+    }, 30 )
+    local status = hdrs and hdrs.status or 0
+    if not body or body == "" then
+        local errMsg = hdrs and hdrs.error and ( hdrs.error.errorCode or "network error" ) or "no response"
+        return nil, "Could not reach the website (" .. tostring( errMsg ) .. ")."
+    elseif status == 401 or status == 403 then
+        return nil, "The website did not accept the API key (HTTP " .. status .. ")."
+    elseif status >= 400 then
+        return nil, "Website error (HTTP " .. status .. ")."
     end
+    local rows = Json.decode( body )
+    if type( rows ) ~= 'table' then
+        log( "fetchShoots: unexpected reply " .. body:sub( 1, 300 ) )
+        return nil, "The website sent something unexpected."
+    end
+    return rows
+end
 
-    -- Try recent sessions first, then fall back to all active sessions
-    local urls = {
-        apiBase( siteUrl ) .. "/automation/sessions?range=recent&api_key=" .. urlencode( apiKey ),
-        apiBase( siteUrl ) .. "/automation/sessions?api_key=" .. urlencode( apiKey ),
-    }
-
-    local lastError = nil
-
-    for _, url in ipairs( urls ) do
-        local body, hdrs = LrHttp.get( url, {
-            { field = "Authorization", value = "Bearer " .. apiKey },
-            { field = "Accept",        value = "application/json" },
-        }, 30 )
-
-        local status = hdrs and hdrs.status or 0
-
-        if not body or body == "" then
-            local errMsg = hdrs and hdrs.error and ( hdrs.error.errorCode or "network error" ) or "no response"
-            lastError = "Could not reach the website (" .. tostring( errMsg ) .. "). Check the URL."
-            log( "fetchSessions: no body from " .. url .. " status=" .. tostring( status ) )
-        elseif status == 401 or status == 403 then
-            lastError = "Access denied (HTTP " .. status .. "). Check the API key."
-            log( "fetchSessions: auth failed " .. tostring( body:sub( 1, 300 ) ) )
-        elseif status == 404 then
-            lastError = "Endpoint not found (HTTP 404). Is the Tweller Bookings plugin active and up to date?"
-            log( "fetchSessions: 404 " .. tostring( body:sub( 1, 300 ) ) )
-        elseif status >= 400 then
-            lastError = "Website error (HTTP " .. status .. ")."
-            log( "fetchSessions: HTTP " .. status .. " body=" .. tostring( body:sub( 1, 300 ) ) )
-        else
-            log( "fetchSessions response (" .. tostring( status ) .. "): " .. body:sub( 1, 300 ) )
-            local sessions = parseSessionList( body )
-            if #sessions > 0 then
-                log( "fetchSessions found " .. #sessions .. " sessions" )
-                return sessions, nil
+local function addShoots( rows )
+    for _, row in ipairs( rows ) do
+        local code, name = row.tracking_code, row.client_name
+        if type( code ) == 'string' and code ~= '' and row.current_stage ~= 'cancelled' then
+            local parts = { name or code, niceDate( row.session_date ) }
+            if type( row.shoot ) == 'table' then
+                if ( row.shoot.type or '' ) ~= '' then parts[#parts + 1] = row.shoot.type end
+                if ( row.shoot.package or '' ) ~= '' then parts[#parts + 1] = row.shoot.package end
+            elseif ( row.package_type or '' ) ~= '' then
+                parts[#parts + 1] = row.package_type
             end
-            lastError = "Connected OK, but no sessions came back. Response: " .. trim( body ):sub( 1, 120 )
+            local shoot = shootByCode[code]
+            if not shoot then
+                shoot = { code = code, order = #shoots + 1 }
+                shoots[#shoots + 1] = shoot
+                shootByCode[code] = shoot
+            end
+            shoot.day   = row.session_date
+            shoot.title = table.concat( parts, '  ·  ' )
+            shoot.words = ( shoot.title .. ' ' .. code .. ' ' .. ( row.client_email or '' ) ):lower()
         end
     end
+end
 
-    return {}, lastError
+--- The shoots that hold what was typed, nearest to the photos' own date first.
+--- When none has it as typed, the words may be in any order ("doe jane").
+local function matchingShoots( text )
+    text = text:lower()
+    local function holds( words, anyOrder )
+        if not anyOrder then return words:find( text, 1, true ) end
+        for word in text:gmatch( '%S+' ) do
+            if not words:find( word, 1, true ) then return false end
+        end
+        return true
+    end
+    local from = dayTime( photoDay ) or os.time()
+    for _, anyOrder in ipairs { false, true } do
+        local found = {}
+        for _, shoot in ipairs( shoots ) do
+            if holds( shoot.words, anyOrder ) then
+                local at = dayTime( shoot.day )
+                found[#found + 1] = { shoot = shoot, far = at and math.abs( at - from ) or math.huge }
+            end
+        end
+        table.sort( found, function( a, b )
+            if a.far ~= b.far then return a.far < b.far end
+            return a.shoot.order < b.shoot.order
+        end )
+        if #found > 0 then return found end
+    end
+    return {}
+end
+
+local function say( props, text )
+    props.shootItems = { { title = text, value = '' } }
+end
+
+local function showShoots( props, searching )
+    if not loaded then return end
+    local text = trim( props.searchText )
+    local items = {}
+    for _, m in ipairs( matchingShoots( text ) ) do
+        items[#items + 1] = { title = m.shoot.title, value = m.shoot.code }
+    end
+    props.pickedShoot = {}
+    if #items > 0 then
+        props.shootItems = items
+    elseif searching then
+        say( props, 'Searching...' )
+    else
+        say( props, text == '' and 'No shoots on the website yet.' or 'No shoot matches "' .. text .. '".' )
+    end
+end
+
+--- Which shoot is chosen, and what its files will be called.
+local function describe( props )
+    local code, target = trim( props.sessionCode ), props.uploadTarget or 'gallery'
+    local shoot = shootByCode[code]
+    if shoot then
+        props.chosenText = shoot.title
+        -- A day either way is fine: a late shoot, or a camera on another time zone.
+        local taken, booked = dayTime( photoDay ), dayTime( shoot.day )
+        if taken and booked and math.abs( taken - booked ) > 36 * 3600 then
+            props.chosenText = props.chosenText .. '\nCheck: these photos were taken on ' .. niceDate( photoDay ) .. '.'
+        end
+    elseif code == '' then
+        props.chosenText = 'None yet. Click a shoot above.'
+    else
+        props.chosenText = #shoots > 0 and 'This code is not in the list. Check it, or search again.' or code
+    end
+
+    if isAlbum( target ) then
+        local base = albumBase( code, target )
+        if base then
+            props.filesText = albumName( base, 1 ) .. ', ' .. albumName( base, 2 ) .. ' ...\nJPEG quality 100. Numbers carry on if the album already has photos.'
+        elseif target == 'none' then
+            props.filesText = 'Their own names, JPEG quality 100.\nPick a shoot to name them after it.'
+        else
+            props.filesText = 'Named after the shoot code once you pick the shoot.\nJPEG quality 100.'
+        end
+        props.LR_jpeg_quality = 1
+    else
+        props.filesText = 'Camera names are kept, so the client\'s choices match your photos.\nSent small, for choosing only.'
+    end
+end
+
+local function loadShoots( props )
+    local siteUrl, apiKey = trim( props.siteUrl ), trim( props.apiKey )
+    loading = loading + 1
+    if siteUrl == '' or apiKey == '' then
+        say( props, 'Fill in the website URL and API key above to see your shoots.' )
+        return
+    end
+    local mine = loading
+    if #shoots == 0 then say( props, 'Loading your shoots...' ) end
+    LrTasks.startAsyncTask( function()
+        -- LrTasks.pcall (NOT plain pcall): LrHttp yields, and
+        -- plain pcall can't cross a yield in Lightroom's Lua.
+        local ok, rows, problem = LrTasks.pcall( fetchShoots, siteUrl, apiKey )
+        if mine ~= loading then return end
+        if ok and rows then
+            shoots, shootByCode, loaded = {}, {}, true
+            addShoots( rows )
+            showShoots( props )
+        else
+            say( props, ( ok and problem or 'Error: ' .. tostring( rows ) ) .. ' Click Refresh to try again.' )
+        end
+        describe( props )
+    end )
+end
+
+--- Shoots older than the newest 300 are looked up on the website itself.
+local function searchFurther( props )
+    typing = typing + 1
+    local mine, text = typing, trim( props.searchText )
+    if #shoots < LIST_LIMIT or #text < 2 then return end
+    LrTasks.startAsyncTask( function()
+        LrTasks.sleep( 0.4 )
+        if mine ~= typing then return end
+        local ok, rows = LrTasks.pcall( fetchShoots, trim( props.siteUrl ), trim( props.apiKey ), text )
+        if mine ~= typing then return end
+        if ok and rows then addShoots( rows ) end
+        showShoots( props )
+    end )
+    return true
+end
+
+--- The day the selected photos were taken, so that day's shoot comes first.
+local function findPhotoDay( props )
+    LrTasks.startAsyncTask( function()
+        local ok, day = LrTasks.pcall( function()
+            local photo = LrApplication.activeCatalog():getTargetPhoto()
+            if not photo then return nil end
+            local text = photo:getRawMetadata( 'dateTimeOriginalISO8601' )   -- as the camera wrote it
+            if text then return text:sub( 1, 10 ) end
+            local at = photo:getRawMetadata( 'dateTimeOriginal' )
+            return at and LrDate.timeToUserFormat( at, '%Y-%m-%d' )
+        end )
+        if ok and dayTime( day ) then
+            photoDay = day
+            showShoots( props )
+            describe( props )
+        end
+    end )
 end
 
 --------------------------------------------------------------------------------
@@ -213,7 +364,8 @@ end
 local exportServiceProvider = {}
 
 exportServiceProvider.supportsIncrementalPublish = false
-exportServiceProvider.hideSections               = { 'exportLocation' }
+-- File names are decided here, not in Lightroom's File Naming section.
+exportServiceProvider.hideSections               = { 'exportLocation', 'fileNaming' }
 exportServiceProvider.allowFileFormats           = { 'JPEG' }
 exportServiceProvider.allowColorSpaces           = { 'sRGB' }
 exportServiceProvider.hidePrintResolution        = true
@@ -238,10 +390,43 @@ exportServiceProvider.exportPresetFields = {
     { key = 'newPackage',      default = 'mini' },
 }
 
+function exportServiceProvider.startDialog( propertyTable )
+    shoots, shootByCode, photoDay, loaded = {}, {}, nil, false
+    propertyTable.searchText, propertyTable.pickedShoot = '', {}
+    if trim( propertyTable.apiKey ) == '' then
+        propertyTable.apiKey = LrPrefs.prefsForPlugin().apiKey or ''
+    end
+
+    propertyTable:addObserver( 'searchText', function( props )
+        showShoots( props, searchFurther( props ) )
+    end )
+    propertyTable:addObserver( 'pickedShoot', function( props, _, picked )
+        if type( picked ) == 'table' then picked = picked[1] end
+        if picked and picked ~= '' then props.sessionCode = picked end
+    end )
+    for _, key in ipairs { 'sessionCode', 'uploadTarget' } do
+        propertyTable:addObserver( key, describe )
+    end
+    for _, key in ipairs { 'siteUrl', 'apiKey' } do
+        propertyTable:addObserver( key, loadShoots )
+    end
+
+    describe( propertyTable )
+    findPhotoDay( propertyTable )
+    loadShoots( propertyTable )
+end
+
+--- Finished photos always go out at quality 100, named by processRenderedPhotos.
 --- Culling proofs only need to be selection previews — force small,
 --- light JPEGs so uploads are fast (the website compresses further
 --- and applies the studio watermark).
 function exportServiceProvider.updateExportSettings( exportSettings )
+    exportSettings.LR_renamingTokensOn = false
+    if isAlbum( exportSettings.uploadTarget ) then
+        exportSettings.LR_format            = 'JPEG'
+        exportSettings.LR_jpeg_quality      = 1
+        exportSettings.LR_jpeg_useLimitSize = false
+    end
     if exportSettings.uploadTarget == 'culling' then
         exportSettings.LR_format                    = 'JPEG'
         exportSettings.LR_jpeg_quality              = 0.6
@@ -267,9 +452,7 @@ end
 function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
     local bind = LrView.bind
 
-    if propertyTable.sessionItems == nil then
-        propertyTable.sessionItems = { { title = 'Click "Load Sessions" to fetch from website', value = '' } }
-    end
+    if propertyTable.shootItems == nil then say( propertyTable, 'Loading your shoots...' ) end
     if propertyTable.statusText == nil then
         propertyTable.statusText = ''
     end
@@ -314,39 +497,34 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
             end,
 
             f:row {
+                f:static_text { title = 'Search by name:', width = 120, alignment = 'right' },
+                f:edit_field {
+                    value          = bind 'searchText',
+                    immediate      = true,   -- the list below follows every key
+                    width_in_chars = 34,
+                    tooltip        = 'Type part of the client\'s name. A date, email or shoot code works too.',
+                },
+                f:push_button { title = 'Refresh', action = function() loadShoots( propertyTable ) end },
+            },
+            f:row {
+                f:static_text { title = '', width = 120 },
+                f:simple_list {
+                    value  = bind 'pickedShoot',
+                    items  = bind 'shootItems',
+                    width  = 430,
+                    height = 170,
+                },
+            },
+            f:row {
+                f:static_text { title = 'Selected:', width = 120, alignment = 'right' },
+                f:static_text { title = bind 'chosenText', width_in_chars = 50, height_in_lines = 2, font = '<system/bold>' },
+            },
+            f:row {
                 f:static_text { title = 'Shoot Code:', width = 120, alignment = 'right' },
                 f:edit_field {
                     value          = bind 'sessionCode',
                     width_in_chars = 34,
-                    tooltip        = 'The session shoot code (e.g., 04-July-2024-JohnDoe-Mini)',
-                },
-            },
-            f:row {
-                f:static_text { title = '', width = 120 },
-                f:popup_menu {
-                    value = bind 'sessionCode',
-                    items = bind 'sessionItems',
-                    width_in_chars = 30,
-                    tooltip = 'Pick from recent sessions on the website',
-                },
-                f:push_button {
-                    title  = 'Load Sessions',
-                    action = function()
-                        LrTasks.startAsyncTask( function()
-                            propertyTable.statusText = 'Loading sessions...'
-                            -- LrTasks.pcall (NOT plain pcall): LrHttp yields, and
-                            -- plain pcall can't cross a yield in Lightroom's Lua.
-                            local ok, sessions, errMsg = LrTasks.pcall( fetchSessions, trim( propertyTable.siteUrl ), trim( propertyTable.apiKey ) )
-                            if ok and sessions and #sessions > 0 then
-                                propertyTable.sessionItems = sessions
-                                propertyTable.statusText = #sessions .. ' session(s) loaded — pick one from the menu'
-                            elseif ok then
-                                propertyTable.statusText = errMsg or 'No sessions found.'
-                            else
-                                propertyTable.statusText = 'Error: ' .. tostring( sessions )
-                            end
-                        end )
-                    end,
+                    tooltip        = 'Filled in when you click a shoot. You can also type it.',
                 },
             },
 
@@ -415,6 +593,7 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                             if body and jsonBool( body, 'ok' ) then
                                 local code = jsonValue( body, 'tracking_code' )
                                 propertyTable.sessionCode = code or ''
+                                loadShoots( propertyTable )
                                 if jsonBool( body, 'existing' ) then
                                     propertyTable.statusText = 'Found existing session: ' .. tostring( code ) .. ' (' .. sessionDate .. ')'
                                 else
@@ -472,6 +651,10 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                     width_in_chars = 42,
                     tooltip = 'Final gallery = the finished album your client downloads.\nCulling portal = compressed, watermarked proofs your client uses to choose which photos get edited.',
                 },
+            },
+            f:row {
+                f:static_text { title = 'File names:', width = 120, alignment = 'right' },
+                f:static_text { title = bind 'filesText', width_in_chars = 50, height_in_lines = 2 },
             },
 
             f:separator { fill_horizontal = 1 },
@@ -536,7 +719,7 @@ function exportServiceProvider.sectionsForTopOfDialog( f, propertyTable )
                 visible = LrView.bind { key = 'uploadTarget', transform = function( v ) return v == 'originals' end },
                 f:static_text { title = '', width = 120 },
                 f:static_text {
-                    title = 'Goes into the client\'s album under "Originals", at the size and quality set below.\nPhotos the client did not buy are left out.',
+                    title = 'Goes into the client\'s album under "Originals", at the size set below.\nPhotos the client did not buy are left out.',
                     text_color = LrColor( 0.5, 0.5, 0.5 ),
                     height_in_lines = 2,
                 },
@@ -605,7 +788,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     -- message instead of a generic "failed to export" error.
     local validationError = nil
     if uploadToSite and sessionCode == "" then
-        validationError = "Please pick a session or create one first (Session section)."
+        validationError = "Please pick a shoot or create one first (Session section)."
     elseif uploadToSite and siteUrl == "" then
         validationError = "Please enter your website URL to upload photos."
     elseif not uploadToSite and localDir == "" then
@@ -636,6 +819,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     end
 
     -- Create local export subfolder: localDir/SESSION_CODE/
+    local nameBase = isAlbum( uploadTarget ) and albumBase( sessionCode, uploadTarget ) or nil
     local localSessionDir = nil
     if localDir ~= "" then
         local subfolder = sessionCode ~= "" and sessionCode or os.date( "%Y-%m-%d Export" )
@@ -651,6 +835,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
     local failedCount   = 0
     local onServerCount = 0   -- reached the website but not its photo storage yet
     local photoIndex    = 0
+    local localNumber   = 0   -- numbering when the photos only go to this computer
     local firstError    = nil
 
     for i, rendition in exportContext:renditions { stopIfCanceled = true } do
@@ -665,6 +850,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
         else
             local renderedPath = pathOrMessage
             local fileName     = LrPathUtils.leafName( renderedPath )
+            local sentName     = nameBase and albumName( nameBase, photoIndex ) or fileName
 
             -- The photo's name inside Lightroom (e.g. DSC_1234.NEF) — used
             -- for culling so XMP sidecars match the originals even when
@@ -678,30 +864,20 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
             end
 
             -- Lightroom's own id for the photo: ties a preview to this exact
-            -- photo (or virtual copy) when the client buys it.
+            -- photo (or virtual copy) when the client buys it, and gives an
+            -- album photo its old number back when it is exported again.
             local sourceId = ""
-            if isPreviews or isOriginals then
+            if not isCulling then
                 local okId, uuid = LrTasks.pcall( function()
                     return rendition.photo:getRawMetadata( 'uuid' )
                 end )
                 if okId and type( uuid ) == 'string' then sourceId = uuid end
             end
 
-            -- 1. Copy to local folder
-            if localSessionDir then
-                local destPath = LrPathUtils.child( localSessionDir, fileName )
-                local ok, err = LrTasks.pcall( function()
-                    LrFileUtils.copy( renderedPath, destPath )
-                end )
-                if not ok then
-                    log( "Local save failed: " .. tostring( err ) )
-                end
-            end
-
-            -- 2. Upload to WordPress
+            -- 1. Upload to WordPress
             if uploadToSite and siteUrl ~= "" then
                 local kind = isCulling and "proof" or isPreviews and "preview" or "photo"
-                progressScope:setCaption( "Uploading " .. kind .. " " .. fileName .. " (" .. photoIndex .. "/" .. nPhotos .. ")" )
+                progressScope:setCaption( "Uploading " .. kind .. " " .. sentName .. " (" .. photoIndex .. "/" .. nPhotos .. ")" )
 
                 local uploadUrl
                 if isCulling then
@@ -734,10 +910,11 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                         field( "source_id", sourceId )
                     elseif not isCulling then
                         field( "session_code", sessionCode )
+                        field( "name_by_code", "1" )   -- the website carries on the album's numbers
+                        field( "source_name", sourceName )
+                        field( "source_id", sourceId )
                         if isOriginals then
                             field( "category", "originals" )
-                            field( "source_name", sourceName )
-                            field( "source_id", sourceId )
                         end
                     else
                         body = body .. "--" .. boundary .. "\r\n"
@@ -760,7 +937,7 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                     end
 
                     body = body .. "--" .. boundary .. "\r\n"
-                    body = body .. 'Content-Disposition: form-data; name="photo"; filename="' .. fileName .. '"\r\n'
+                    body = body .. 'Content-Disposition: form-data; name="photo"; filename="' .. sentName .. '"\r\n'
                     body = body .. "Content-Type: image/jpeg\r\n\r\n"
                     body = body .. fileContents .. "\r\n"
 
@@ -780,7 +957,8 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                         if jsonValue( respBody, "stored" ) == "server" then
                             onServerCount = onServerCount + 1
                         end
-                        log( "Uploaded: " .. fileName )
+                        if nameBase then sentName = jsonValue( respBody, "filename" ) or sentName end
+                        log( "Uploaded: " .. sourceName .. " as " .. sentName )
                     else
                         failedCount = failedCount + 1
                         local detail
@@ -793,12 +971,31 @@ function exportServiceProvider.processRenderedPhotos( functionContext, exportCon
                         end
                         firstError = firstError or detail
                         rendition:uploadFailed( detail )
-                        log( "Upload failed for " .. fileName .. ": " .. detail )
+                        log( "Upload failed for " .. sourceName .. ": " .. detail )
                     end
                 else
                     failedCount = failedCount + 1
                     firstError = firstError or ( "Could not read exported file: " .. renderedPath )
                     log( "Could not read file: " .. renderedPath )
+                end
+            end
+
+            -- 2. Copy to local folder, under the same name as in the album
+            if localSessionDir then
+                local destPath = LrPathUtils.child( localSessionDir, sentName )
+                if nameBase and not uploadToSite then
+                    repeat
+                        localNumber = localNumber + 1
+                        destPath = LrPathUtils.child( localSessionDir, albumName( nameBase, localNumber ) )
+                    until not LrFileUtils.exists( destPath )
+                elseif nameBase then
+                    destPath = LrFileUtils.chooseUniqueFileName( destPath )
+                end
+                local ok, err = LrTasks.pcall( function()
+                    LrFileUtils.copy( renderedPath, destPath )
+                end )
+                if not ok then
+                    log( "Local save failed: " .. tostring( err ) )
                 end
             end
 

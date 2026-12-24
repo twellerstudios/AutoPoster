@@ -480,6 +480,7 @@ var TwellerApi = (function () {
         var fd = new FormData();
         fd.append('photo', blob, filename);
         fd.append('session_code', code);
+        fd.append('name_by_code', '1');   // the website names it after the shoot
         fd.append('api_key', cfg.apiKey);
 
         var res = await timed(base() + '/photo-upload', {
@@ -527,7 +528,7 @@ var TwellerApi = (function () {
     }
     /** An edited photo the client bought: into their album, under Originals. */
     function uploadOriginal(code, blob, filename) {
-        return sendPhoto(base() + '/photo-upload', blob, filename, { session_code: code, category: 'originals', source_name: filename });
+        return sendPhoto(base() + '/photo-upload', blob, filename, { session_code: code, category: 'originals', source_name: filename, name_by_code: '1' });
     }
 
     // ── Image prep ──────────────────────────────────────────────

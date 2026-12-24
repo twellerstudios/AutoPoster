@@ -899,7 +899,7 @@ class TwellerFlow2_Admin {
                 'size'     => $files['size'][ $i ],
             ) : $files;
 
-            $result = TwellerFlow2_Gallery::save_photo_file( $session, $file );
+            $result = TwellerFlow2_Gallery::save_photo_file( $session, $file, 0, true );
             if ( is_wp_error( $result ) ) {
                 $errors[] = $file['name'] . ': ' . $result->get_error_message();
             } else {

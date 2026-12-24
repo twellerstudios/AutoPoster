@@ -140,6 +140,8 @@ class TwellerFlow2_Photo_Automation {
             self::delete_dir( TwellerFlow2_Gallery::get_gallery_dir( $code ) );
             $wpdb->delete( $wpdb->prefix . 'tweller_gallery_photos', array( 'session_id' => $session->id ) );
             delete_option( 'tweller_gallery_pw_' . $session->id );
+            delete_option( 'tweller_album_numbers_' . $session->id );
+            delete_option( 'tweller_album_numbers_' . $session->id . '_originals' );
             delete_option( 'tweller_gallery_cover_' . $session->id );
             delete_option( 'tweller_gallery_cover_pos_' . $session->id );
         }

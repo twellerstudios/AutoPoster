@@ -21,5 +21,5 @@ return {
         { title = 'Get RAW Files...', file = 'GetRaws.lua' },
     },
 
-    VERSION = { major = 2, minor = 7, revision = 0 },
+    VERSION = { major = 2, minor = 8, revision = 0 },
 }

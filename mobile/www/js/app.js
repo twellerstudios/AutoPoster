@@ -3329,7 +3329,7 @@
 
         var card = el(
             '<div class="card"><div class="card__title">Finished photos</div>' +
-                '<p class="hint" style="margin-top:0;">For the final delivery gallery. Files upload <strong>exactly as exported — no compression</strong>, so export from Lightroom Mobile at full quality first. Photos are saved to the queue the moment you pick them — nothing is lost if you leave this screen.</p>' +
+                '<p class="hint" style="margin-top:0;">For the final delivery gallery. Files upload <strong>exactly as exported — no compression</strong>, so export from Lightroom Mobile at full quality first. In the album they are named after the shoot code. Photos are saved to the queue the moment you pick them — nothing is lost if you leave this screen.</p>' +
                 '<button class="btn btn--dark" id="btn-pick">' + ICONS.gallery + ' Pick finished photos</button>' +
                 '<input type="file" id="gal-input" accept="image/jpeg,image/jpg,image/png,image/webp" multiple style="display:none;">' +
             '</div>'

@@ -454,6 +454,13 @@ var TwellerApi = (function () {
     function rawDone(code, id) { return postForm(rawsUrl(code, 'done'), { id: id }); }
     function removeRaws(code, ids) { return postForm(rawsUrl(code, 'remove'), { ids: ids || 'all' }); }
 
+    /** How many photos this client can choose without paying extra; '' goes back to the package's number. */
+    async function setIncluded(code, n) {
+        var res = await postForm(base() + '/automation/session/' + encodeURIComponent(code) + '/included', { included: String(n) });
+        try { localStorage.removeItem('tb_detail_' + code); } catch (e) {}
+        return res;
+    }
+
     /** Mark the selection gallery ready (sends the client email). */
     async function markCullingReady(code) {
         return postForm(base() + '/culling/' + encodeURIComponent(code) + '/ready', {});
@@ -619,6 +626,7 @@ var TwellerApi = (function () {
         verifyReceipt: verifyReceipt,
         proofFilenames: proofFilenames,
         uploadProof: uploadProof,
+        setIncluded: setIncluded,
         markCullingReady: markCullingReady,
         getSelections: getSelections,
         fetchProofs: fetchProofs,

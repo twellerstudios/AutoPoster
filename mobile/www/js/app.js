@@ -1605,12 +1605,44 @@
         return c.submitted ? c.selection_count + ' picked of ' + c.proof_count : c.proof_count + ' uploaded · ' + (c.ready ? 'client choosing' : 'client not told yet');
     }
 
+    /** How many photos they can choose: more when they paid for more on the day. */
+    function buildChoose(d, code) {
+        var c = d.choose, now = c.included;
+        if (c.unlimited) return el('<p class="hint">They can choose every photo.</p>');
+        var box = el('<div class="choose"><div class="choose__text"><strong>Photos they can choose</strong><span></span></div>' +
+            '<div class="choose__set"><button type="button" aria-label="One less">−</button><input type="number" min="1" max="998" inputmode="numeric" aria-label="Photos they can choose" value="' + now + '"><button type="button" aria-label="One more">+</button></div>' +
+            '<button type="button" class="btn btn--sm choose__save" hidden>Save</button></div>');
+        var input = box.querySelector('input'), save = box.querySelector('.choose__save'), b = box.querySelectorAll('.choose__set button');
+        function words() { box.querySelector('span').textContent = c.changed ? 'The package has ' + c.package + '. More than ' + c.included + ' is charged as extra.' : 'From the package. Change it if they paid for more.'; }
+        function seen() { save.hidden = !(+input.value >= 1) || +input.value === now; save.textContent = 'Save ' + input.value + ' photos'; }
+        function step(by) { input.value = Math.min(998, Math.max(1, (parseInt(input.value, 10) || 0) + by)); seen(); }
+        b[0].addEventListener('click', function () { step(-1); });
+        b[1].addEventListener('click', function () { step(1); });
+        input.addEventListener('input', seen);
+        input.addEventListener('focus', function () { input.select(); });
+        save.addEventListener('click', async function () {
+            save.disabled = true;
+            try {
+                c = d.choose = (await TwellerApi.setIncluded(code, input.value)).photos;
+                now = c.included;
+                input.value = now;
+                words();
+                seen();
+                toast('Saved. They can choose ' + now + (now === 1 ? ' photo.' : ' photos.'));
+            } catch (e) { toast('Not saved: ' + e.message, 5000); }
+            save.disabled = false;
+        });
+        words();
+        return box;
+    }
+
     /** The culling job: how far it is, the photos, and what to do next. */
     function buildCulling(d, code) {
         var c = d.culling, s = d.session, picks = d.selections || [];
         var card = el('<div class="card" id="sec-culling"><div class="card__title">Photo selection (culling)</div></div>');
         if (!c || !c.proof_count) {
             card.appendChild(el('<p class="empty" style="padding:10px 0;">No proofs yet.<br>Use <strong>Upload for Culling</strong> above to start.</p>'));
+            if (d.choose) card.appendChild(buildChoose(d, code));
             return card;
         }
         function at(v) { return /^\d{4}-/.test(String(v || '')) ? fmtStamp(String(v)) : ''; }
@@ -1625,6 +1657,7 @@
             row.addEventListener('click', function () { push(function () { renderProofs(code, s.client_name); }); });
             card.appendChild(row);
         }
+        if (d.choose) card.appendChild(buildChoose(d, code));
         function button(label, cls, fn) {
             var b = el('<button class="btn btn--sm ' + cls + '" style="margin:12px 8px 0 0;">' + label + '</button>');
             b.addEventListener('click', function () { fn(b); });

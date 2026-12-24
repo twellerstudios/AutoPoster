@@ -1442,9 +1442,7 @@ class TwellerFlow2_Culling {
             );
         }
 
-        $packages  = get_option( 'tweller_flow_2_packages', array() );
-        $pkg       = $packages[ $session->package_type ] ?? array();
-        $included  = ( $pkg['images'] ?? 15 ) + self::FREEBIES;
+        $included  = TwellerFlow2_Studio::pricing( $session )['included'];
 
         return rest_ensure_response( array(
             'ok'             => true,

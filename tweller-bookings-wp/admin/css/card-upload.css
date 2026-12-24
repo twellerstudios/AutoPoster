@@ -71,3 +71,13 @@
 .tw-done strong { display: block; margin: 0 0 4px; font-size: 20px; line-height: 1.2; }
 .tw-done.is-part { background: #FEF3C7; color: #78350F; }
 .tw-done.is-part > span { background: #B45309; }
+.tw-done.is-bad { background: #FEE2E2; color: #991B1B; }
+.tw-done.is-bad > span { background: #DC2626; }
+.tw-inc { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 12px 0 0; font-size: 15px; color: #111827; }
+.tw-dialog--small { width: min(420px, calc(100vw - 32px)); padding: 24px; }
+.tw-dialog--small h2 { margin: 0 0 6px; font-size: 19px; }
+.tw-bad { color: #B91C1C; }
+.tw-count { display: flex; gap: 8px; margin: 16px 0 0; }
+.tw-count button { min-width: 46px; min-height: 46px; padding: 0 10px; border: 1px solid #D1D5DB; border-radius: 10px; background: #fff; color: #111827; font: 600 16px/1 inherit; font-family: inherit; cursor: pointer; }
+.tw-count button:hover { background: #EFF6FF; }
+.tw-count input { width: 84px; min-height: 46px; border: 1px solid #D1D5DB; border-radius: 10px; font-size: 20px; font-weight: 700; text-align: center; }

@@ -54,6 +54,27 @@ $x = $picks();
 ok( $x && $x['client_name'] === 'Card Test' && count( $x['picks'] ) === 2, 'then the client is there', $x );
 ok( $x && $x['picks'][0]['frame'] === 'DSC00002' && $x['picks'][0]['taken'] === '2026-12-20T14:45:00' && ! $x['picks'][0]['extra'], 'with the time each photo was taken', $x );
 ok( $x && $x['picks'][1]['taken'] === '' && $x['picks'][1]['frame'] === 'APP1', 'or none, when it came another way', $x );
+// How many photos they can choose
+$St   = 'TwellerFlow2_Studio';
+$base = $St::included_info( $s )['package'];
+$put  = function ( $n, $path = '/card/' ) use ( $s ) { return rest( 'POST', $path . $s->tracking_code . '/included', array( 'included' => $n ) ); };
+foreach ( range( 1, $base + 2 ) as $i ) $wpdb->insert( $T, array( 'session_id' => $s->id, 'proof_id' => 90000 + $i, 'filename' => "X$i.jpg", 'star_rating' => 1 ) );
+$St::record_extras( $s, $St::quote( $s, $base + 4, false, 99 ), $base + 4 );
+ok( $St::extras_state( $s->id )['due'] == 200, 'four over the package: TT$200' );
+$d = $put( $base + 3 )->get_data();
+ok( $d['photos']['included'] === $base + 3 && $d['photos']['changed'] && $St::pricing( $s )['included'] === $base + 3, 'this session can choose more', $d );
+ok( $d['extras']['due'] == 50 && $d['extras']['extra_count'] === 1, 'and choices already sent are priced again', $d );
+$two = array_filter( TwellerFlow2_Culling::get_selections( $s->id ), function ( $x ) { return (int) $x->star_rating === 2; } );
+ok( count( $two ) === 1, 'only one is an extra now' );
+$St::mark_extras_paid( $s, 50, 'cash' );
+$d = $put( $base + 10 )->get_data();
+ok( $d['extras']['due'] == 0 && $d['extras']['paid_amount'] == 50, 'money received is kept', $d );
+foreach ( array( 'abc', '-3', '1000', '2.5' ) as $bad ) ok( $put( $bad )->get_status() === 400, 'refused: ' . $bad );
+$d = $put( '' )->get_data();
+ok( $d['photos']['included'] === $base && ! $d['photos']['changed'] && $d['extras']['amount'] == 200, 'and back to the package', $d );
+wp_set_current_user( 0 );
+ok( $put( 50 )->get_status() >= 401 && $put( 50, '/automation/session/' )->get_status() >= 401 && $St::included_info( $s )['included'] === $base, 'closed to visitors' );
+
 update_option( 'tweller_culling_submitted_' . $s->id, '2020-01-01 10:00:00' );
 ok( $picks() === null, 'old shoots are left out' );
 

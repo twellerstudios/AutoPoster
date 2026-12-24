@@ -129,12 +129,71 @@ class TwellerFlow2_Studio {
     }
 
     /**
+     * How many photos this client can choose without paying extra: the
+     * package's number, unless the studio set another for this session (they
+     * paid for more on the day).
+     */
+    public static function included_info( $session ) {
+        $package = (int) ( self::package( $session )['images'] ?? 15 ) + (int) TwellerFlow2_Culling::FREEBIES;
+        $own     = (int) get_option( 'tweller_culling_included_' . $session->id, 0 );
+        return array(
+            'included'  => $own > 0 ? $own : $package,
+            'package'   => $package,
+            'changed'   => $own > 0 && $own !== $package,
+            'unlimited' => ( $own > 0 ? $own : $package ) >= 999,
+        );
+    }
+
+    /** Set it (0 = back to the package's number). Choices already sent are priced again; money received is kept. */
+    public static function set_included( $session, $n ) {
+        $was = self::included_info( $session );
+        $n   = max( 0, min( 998, (int) $n ) );
+        if ( $n === 0 || $n === $was['package'] ) delete_option( 'tweller_culling_included_' . $session->id );
+        else update_option( 'tweller_culling_included_' . $session->id, $n, false );
+        $now = self::included_info( $session );
+        if ( $now['included'] === $was['included'] ) return $now;
+
+        if ( get_option( 'tweller_culling_submitted_' . $session->id, false ) ) {
+            $raw    = get_option( 'tweller_culling_upsell_' . $session->id, array() );
+            $raw    = is_array( $raw ) ? $raw : array();
+            $bundle = self::extras_state( $session->id )['tier'] === 'bundle';
+            $count  = count( TwellerFlow2_Culling::get_selections( $session->id ) ); // also marks which ones are extras
+            $q      = self::quote( $session, $count, $bundle, TwellerFlow2_Culling::count_proofs( $session->id ) );
+            $rounds = (array) ( $raw['rounds'] ?? array() );
+            $rounds[] = array( 'at' => current_time( 'mysql' ), 'kind' => 'included', 'count' => $count, 'tier' => $bundle ? 'bundle' : $q['tier'], 'amount' => $q['amount'] );
+            update_option( 'tweller_culling_upsell_' . $session->id, array_merge( $raw, array(
+                'extra_count' => (int) $q['extra'],
+                'price_each'  => (float) $q['pricing']['extra_each'],
+                'total_price' => $q['amount'],
+                'amount'      => $q['amount'],
+                'count'       => $count,
+                'tier'        => $bundle ? 'bundle' : $q['tier'],
+                'rounds'      => array_slice( $rounds, -12 ),
+            ) ), false );
+        }
+        TwellerFlow2_Session::record_stage_history( $session->id, $session->current_stage, (int) $session->current_stage_index,
+            sprintf( 'Photos included changed from %d to %d', $was['included'], $now['included'] ) );
+        return $now;
+    }
+
+    /** From the website and the app: how many photos this client can choose. */
+    public static function rest_included( $request ) {
+        $session = self::session_or_error( $request );
+        if ( is_wp_error( $session ) ) return $session;
+        $n = trim( (string) $request->get_param( 'included' ) );
+        if ( $n !== '' && ( ! ctype_digit( $n ) || (int) $n > 998 ) ) {
+            return new WP_Error( 'bad_number', 'Enter a number from 1 to 998.', array( 'status' => 400 ) );
+        }
+        return rest_ensure_response( array( 'ok' => true, 'photos' => self::set_included( $session, (int) $n ), 'extras' => self::extras_state( $session->id ) ) );
+    }
+
+    /**
      * What this session's extras cost.
      * @return array{included:int,unlimited:bool,extra_each:float,extra_prices:object,bundle_price:float,package_name:string}
      */
     public static function pricing( $session ) {
         $pkg      = self::package( $session );
-        $included = (int) ( $pkg['images'] ?? 15 ) + (int) TwellerFlow2_Culling::FREEBIES;
+        $included = self::included_info( $session )['included'];
         $prices   = self::extra_prices();
         $over     = max( 0, TwellerFlow2_Culling::count_proofs( $session->id ) - $included );
         $out = array(

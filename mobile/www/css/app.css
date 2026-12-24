@@ -1168,4 +1168,15 @@ a { color: var(--gold-deep); text-decoration: none; }
 .steps .is-done strong, .steps .is-now strong { color: var(--ink); }
 .steps .is-now::before { border-color: var(--gold); background: var(--gold); }
 
+.choose { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; margin: 14px 0 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
+.choose__text { flex: 1 1 150px; }
+.choose__text strong { display: block; font-size: 15px; }
+.choose__text span { color: var(--ink-3); font-size: 13px; }
+.choose__set { display: flex; align-items: center; gap: 6px; }
+.choose__set button { width: 44px; height: 44px; border: 1px solid var(--line-strong); border-radius: 50%; background: none; color: inherit; font-size: 22px; line-height: 1; }
+.choose__set input { width: 60px; height: 44px; margin: 0; padding: 0; border: 0; background: none; color: inherit; font-size: 22px; font-weight: 700; text-align: center; -moz-appearance: textfield; }
+.choose__set input::-webkit-inner-spin-button { display: none; }
+.choose__save { flex: 1 1 100%; }
+.choose__save[hidden] { display: none; }
+
 @media (prefers-reduced-motion: reduce) { .now__spin, .job__p--now .job__st::after { animation-duration: 3s; } }

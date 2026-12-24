@@ -757,7 +757,7 @@
             $culling_nonce   = wp_create_nonce( 'wp_rest' );
             $packages_opts   = get_option( 'tweller_flow_2_packages', array() );
             $session_pkg     = $packages_opts[ $session->package_type ] ?? array();
-            $pkg_included    = ( $session_pkg['images'] ?? 15 );
+            $tf2_choose      = TwellerFlow2_Studio::included_info( $session );
             ?>
             <div class="tf2-card tf2-mb-6" id="tf2-proof-manager">
                 <!-- Lightroom Workflow Info -->
@@ -796,9 +796,38 @@
                 <!-- Package info bar -->
                 <div style="background:#F8FAFC; border:1px solid #E5E7EB; border-radius:8px; padding:10px 14px; display:flex; gap:20px; flex-wrap:wrap; margin-bottom:14px; font-size:12px; color:#6B7280;">
                     <span><strong style="color:#374151;">Package:</strong> <?php echo esc_html( $session_pkg['name'] ?? ucfirst( $session->package_type ) ); ?></span>
-                    <span><strong style="color:#374151;">Included:</strong> <?php echo $pkg_included; ?> photos</span>
+                    <span><strong style="color:#374151;">Package includes:</strong> <?php echo $tf2_choose['unlimited'] && ! $tf2_choose['changed'] ? 'every photo' : (int) $tf2_choose['package'] . ' photos'; ?></span>
                     <span><strong style="color:#374151;">Extra photos:</strong> <?php echo esc_html( TwellerFlow2_Studio::extra_prices_text() ); ?></span>
                 </div>
+
+                <?php if ( ! $tf2_choose['unlimited'] ) : ?>
+                <form id="tf2-choose" style="display:flex; flex-wrap:wrap; gap:8px 10px; align-items:center; margin:0 0 14px; padding:12px 14px; border:1px solid <?php echo $tf2_choose['changed'] ? '#A7F3D0; background:#ECFDF5' : '#E5E7EB'; ?>; border-radius:8px; font-size:14px;">
+                    <label for="tf2-choose-n" style="font-weight:600;">Photos this client can choose</label>
+                    <input type="number" id="tf2-choose-n" min="1" max="998" value="<?php echo (int) $tf2_choose['included']; ?>" style="width:76px; font-size:16px; text-align:center;">
+                    <button type="submit" class="tf2-btn tf2-btn--primary tf2-btn--sm">Save</button>
+                    <?php if ( $tf2_choose['changed'] ) : ?><button type="button" class="tf2-btn tf2-btn--ghost tf2-btn--sm" id="tf2-choose-back">Back to the package's <?php echo (int) $tf2_choose['package']; ?></button><?php endif; ?>
+                    <span id="tf2-choose-msg" role="status" style="font-size:12px; color:#6B7280;">Change it if they paid for more on the day. Anything above it is charged as extra.</span>
+                </form>
+                <script>
+                (function () {
+                    var form = document.getElementById('tf2-choose'), n = document.getElementById('tf2-choose-n'), msg = document.getElementById('tf2-choose-msg'), back = document.getElementById('tf2-choose-back');
+                    function save(value) {
+                        var fd = new FormData();
+                        fd.append('included', value);
+                        msg.textContent = 'Saving';
+                        fetch(<?php echo wp_json_encode( rest_url( 'tweller-flow-2/v1/card/' . $session->tracking_code . '/included' ) ); ?>, { method: 'POST', body: fd, headers: { 'X-WP-Nonce': <?php echo wp_json_encode( $culling_nonce ); ?> } })
+                            .then(function (r) { return r.json(); })
+                            .then(function (d) {
+                                if (!d.ok) throw new Error(d.message);
+                                msg.textContent = 'Saved. They can now choose ' + d.photos.included + '.';
+                                setTimeout(function () { location.reload(); }, 900);
+                            }).catch(function (e) { msg.textContent = 'Not saved: ' + (e.message || 'no internet'); });
+                    }
+                    form.addEventListener('submit', function (e) { e.preventDefault(); if (n.value) save(n.value); });
+                    if (back) back.addEventListener('click', function () { save(''); });
+                })();
+                </script>
+                <?php endif; ?>
 
                 <!-- Proof thumbnails -->
                 <div id="pm-grid" style="<?php echo $proof_count === 0 ? 'display:none;' : 'display:grid;'; ?> grid-template-columns:repeat(auto-fill,minmax(80px,80px)); gap:6px; margin-bottom:14px;">
@@ -835,6 +864,12 @@
                     <p id="pm-progress-text" style="font-size:11px; color:#6B7280; margin:0;"></p>
                 </div>
                 <div id="pm-result" style="display:none; font-size:12px; margin-bottom:10px;"></div>
+
+                <?php $tf2_mail = TwellerFlow2_Card_Upload::mail( $session ); if ( $tf2_mail ) : ?>
+                <p style="margin:0 0 12px; padding:10px 14px; border-radius:8px; font-size:13px; font-weight:600; <?php echo $tf2_mail['ok'] ? 'background:#D1FAE5; color:#065F46;' : 'background:#FEE2E2; color:#991B1B;'; ?>">
+                    <?php echo $tf2_mail['ok'] ? '&#10003; Email sent to ' : 'Email could not be sent to '; ?><?php echo esc_html( $tf2_mail['to'] . ' at ' . $tf2_mail['at'] ); ?>
+                </p>
+                <?php endif; ?>
 
                 <!-- Mark Ready & Password -->
                 <?php if ( ! $culling_submitted ) : ?>

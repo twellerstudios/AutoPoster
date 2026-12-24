@@ -74,6 +74,11 @@ class TwellerFlow2_Photo_Automation {
         // Mobile app: delete a session and every file that belongs to it
         // Mobile app: cancel a booking (keeps the record, frees the slot, removes
         // the Google Calendar event) — or reinstate it with undo=1.
+        register_rest_route( 'tweller-flow-2/v1', '/automation/session/(?P<code>[a-zA-Z0-9\-]+)/included', array(
+            'methods'  => 'POST',
+            'callback' => array( 'TwellerFlow2_Studio', 'rest_included' ),
+            'permission_callback' => array( __CLASS__, 'verify_api_key' ),
+        ));
         register_rest_route( 'tweller-flow-2/v1', '/automation/session/(?P<code>[a-zA-Z0-9\-]+)/cancel', array(
             'methods'  => 'POST',
             'callback' => array( __CLASS__, 'rest_session_cancel' ),
@@ -157,6 +162,7 @@ class TwellerFlow2_Photo_Automation {
             delete_option( 'tweller_culling_ready_' . $session->id );
             delete_option( 'tweller_culling_upsell_' . $session->id );
             delete_option( 'tweller_culling_pw_' . $session->id );
+            delete_option( 'tweller_culling_included_' . $session->id );
         }
 
         delete_option( 'tf_receipt_' . $session->id );
@@ -637,6 +643,7 @@ class TwellerFlow2_Photo_Automation {
             'stages'     => $stages,
             'timeline'   => $timeline,
             'culling'    => $culling,
+            'choose'     => TwellerFlow2_Studio::included_info( $session ),   // how many photos they can choose
             'selections' => $selections,
             'gallery'    => $gallery,
             'receipt'    => $receipt_out,

@@ -24,5 +24,14 @@ $tf2_code = isset( $_GET['code'] ) ? sanitize_text_field( wp_unslash( $_GET['cod
         <div class="tw-dialog__head"><input type="search" id="tw-search" placeholder="Search by name" autocomplete="off" aria-label="Search by name"><button type="button" class="tf2-btn tf2-btn--secondary" id="tw-clients-close">Close</button></div>
         <div id="tw-client-list" class="tw-dialog__list"></div>
     </dialog>
+    <dialog id="tw-inc" class="tw-dialog tw-dialog--small" aria-labelledby="tw-inc-title">
+        <form method="dialog" id="tw-inc-form">
+            <h2 id="tw-inc-title"></h2>
+            <p id="tw-inc-text" class="tw-muted"></p>
+            <div class="tw-count"><button type="button" data-add="-1" aria-label="One less">−</button><input type="number" id="tw-inc-n" min="1" max="998" inputmode="numeric" aria-labelledby="tw-inc-title"><button type="button" data-add="1" aria-label="One more">+</button><button type="button" data-add="5">+5</button><button type="button" data-add="10">+10</button></div>
+            <p id="tw-inc-bad" class="tw-bad" role="alert" hidden></p>
+            <div class="tw-go"><button type="submit" class="tf2-btn tf2-btn--primary tf2-btn--lg" id="tw-inc-save">Save</button><button type="button" class="tf2-btn tf2-btn--secondary tf2-btn--lg" id="tw-inc-close">Cancel</button></div>
+        </form>
+    </dialog>
     <noscript>This page needs JavaScript.</noscript>
 </div>

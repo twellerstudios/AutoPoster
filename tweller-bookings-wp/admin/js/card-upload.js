@@ -688,20 +688,25 @@
             if (left) out += '<div class="tw-go"><span class="tw-muted">' + (trouble ? 'Waiting' : 'Uploading') + '. ' + f + ' has not been emailed.</span><button type="button" class="tw-link" data-do="stop">Stop</button></div>';
             if (done && s.done) out += '<div class="tw-done' + (bad.length ? ' is-part' : '') + '"><span aria-hidden="true">' + (bad.length ? '!' : '✓') + '</span><div><strong>' + (bad.length ? 'Upload finished, ' + many(bad.length, 'photo') + ' missing' : 'Upload complete') + '</strong>' +
                 (bad.length ? s.done + ' of ' + all + ' photos are' : all === 1 ? 'The photo is' : 'All ' + all + ' photos are') + ' on the website for ' + esc(s.name) + '.' +
-                (s.emailed ? ' ' + f + ' has been emailed.' : i.submitted || i.has_email === false ? '' : ' Next: check their page, then email ' + f + '.') + '</div></div>';
+                (s.emailed || i.submitted || i.has_email === false ? '' : ' Next: check their page, then email ' + f + '.') + '</div></div>';
+            if (done && s.emailed) out += '<div class="tw-done" id="tw-mailed-' + n + '"><span aria-hidden="true">✉</span><div><strong>Email sent to ' + f + '</strong>' +
+                (i.mail && i.mail.ok ? 'To ' + esc(i.mail.to) + ' at ' + esc(i.mail.at) + '. ' : '') + 'Their page is open for choosing.</div></div>';
+            else if (done && s.mailError) out += '<div class="tw-done is-bad" role="alert"><span aria-hidden="true">!</span><div><strong>Email not sent</strong>' + esc(s.mailError) + '</div></div>';
+            if (i.photos) out += '<p class="tw-inc">' + f + ' can choose <strong>' + (i.photos.unlimited ? 'every photo' : many(i.photos.included, 'photo')) + '</strong>' + (i.photos.changed ? '<span class="tw-muted">Package: ' + i.photos.package + '</span>' : '') + (i.photos.unlimited ? '' : '<button type="button" class="tw-link" data-do="inc">Change</button>') + '</p>';
             if (bad.length) out += '<p class="tw-bad">' + many(bad.length, 'photo') + ' not sent: ' + esc(bad[0].why) + '. ' + esc(bad.slice(0, 6).map(function (p) { return p.name; }).join(', ')) + (bad.length > 6 ? ' and ' + (bad.length - 6) + ' more' : '') + '. ' +
                 (bad.some(function (p) { return !p.unread; }) ? '<button type="button" class="tw-link" data-do="retry">Try again</button>' : 'Choose the card again to send ' + (bad.length === 1 ? 'it.' : 'them.')) + '</p>';
             if (done && s.done) {
                 out += '<div class="tw-go">';
-                if (s.emailed) out += '';
+                if (s.emailed) out += '<button type="button" class="tf2-btn tf2-btn--secondary tf2-btn--lg" data-do="email"' + (s.mailing ? ' disabled' : '') + '>' + (s.mailing ? 'Sending the email' : 'Send it again') + '</button>';
                 else if (i.submitted) out += '<span class="tw-muted">' + f + ' has already sent their choices, so there is no email to send. They can still add these photos on their page.</span>';
                 else if (i.has_email === false) out += '<span class="tw-muted">There is no email address for ' + f + '. Open their page and send them the link.</span>';
                 else out += '<button type="button" class="tf2-btn tf2-btn--success tf2-btn--lg" data-do="email"' + (s.mailing ? ' disabled' : '') + '>' + (s.mailing ? 'Sending the email' : (i.emailed ? 'Email ' + f + ' again: photos ready to choose' : 'Email ' + f + ': photos ready to choose')) + '</button>';
                 if (i.page) out += '<a class="tf2-btn tf2-btn--secondary tf2-btn--lg" href="' + esc(i.page) + '" target="_blank" rel="noopener">See their page</a>';
+                if (!s.emailed && !s.mailError && i.mail) out += '<span class="tw-muted">' + (i.mail.ok ? 'Last email sent to ' + esc(i.mail.to) + ' at ' + esc(i.mail.at) : 'The last email could not be sent') + '.</span>';
                 if (!s.emailed && !i.emailed && !i.submitted) out += '<span class="tw-muted">Only you can open it until you email them.</span>';
                 out += '<button type="button" class="tw-link" data-do="close">' + (s.emailed || i.submitted ? 'Done' : 'Close, no email') + '</button></div>';
             } else if (done && !left) out += '<div class="tw-go"><button type="button" class="tw-link" data-do="close">Close</button></div>';
-            if (s.mailError) out += '<p class="tw-bad">' + esc(s.mailError) + '</p>';
+            if (s.note) out += '<p class="tw-bad">' + esc(s.note) + '</p>';
             if (s.strip.length) out += '<div class="tw-strip">' + s.strip.map(function (u) { return '<img alt="" src="' + u + '">'; }).join('') + '</div>';
             return out + '</section>';
         }).join('');
@@ -747,25 +752,62 @@
         } else if (act === 'retry') {
             of(s.code, 'bad').forEach(function (p) { if (!p.unread) { p.state = 'ready'; p.why = ''; } });
             send();
+        } else if (act === 'inc') { return askPhotos(s);
         } else if (act === 'close') {
             await drop(s.code);
             await forget(s);
         } else if (act === 'email' && !s.mailing) {
+            if (s.emailed && !confirm('Send the email to ' + s.name + ' again?')) return;
             s.mailing = true;
             s.mailError = '';
             paint();
             try {
                 await api('card/' + encodeURIComponent(s.code) + '/arrange', { method: 'POST', body: new FormData() });
                 var r = await api('culling/' + encodeURIComponent(s.code) + '/admin-ready', { method: 'POST', body: new FormData() });
-                if (r.emailed) s.emailed = true;
-                else if (r.has_email) s.mailError = 'The email could not be sent. Check your email plugin, then try again.';
-                else s.info = Object.assign({}, s.info, { has_email: false });
-            } catch (err) { s.mailError = 'The email was not sent: ' + (err.message || 'no internet') + '.'; }
+                s.emailed = !!r.emailed;
+                if (!r.emailed && r.has_email) s.mailError = 'Your website\'s email service refused it. Check your email plugin, then press the button again.';
+                if (!r.has_email) s.info = Object.assign({}, s.info, { has_email: false });
+                try { s.info = await api('card/' + encodeURIComponent(s.code)); } catch (e) { /* the address and time are only left out */ }
+            } catch (err) { s.mailError = err instanceof Refused ? err.message + '. Try again.' : 'The internet dropped, so it may not have gone. Try again when it is back.'; }
             s.mailing = false;
             await saveSend(s);
         }
         drawSends();
         awake();
+    });
+
+    // How many photos this client can choose: more when they paid for more on the day
+    var counting = null;
+    function askPhotos(s) {
+        counting = s;
+        $('tw-inc-title').textContent = 'How many photos can ' + first(s.name) + ' choose?';
+        $('tw-inc-text').textContent = 'Without paying extra. Their package includes ' + s.info.photos.package + '.';
+        $('tw-inc-n').value = s.info.photos.included;
+        $('tw-inc-bad').hidden = true;
+        $('tw-inc').showModal();
+        $('tw-inc-n').select();
+    }
+    $('tw-inc-close').addEventListener('click', function () { $('tw-inc').close(); });
+    $('tw-inc').addEventListener('click', function (e) {
+        var add = e.target.dataset.add;
+        if (add) $('tw-inc-n').value = Math.min(998, Math.max(1, (parseInt($('tw-inc-n').value, 10) || 0) + +add));
+    });
+    $('tw-inc-form').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var s = counting, fd = new FormData(), save = $('tw-inc-save');
+        fd.append('included', $('tw-inc-n').value);
+        save.disabled = true;
+        try {
+            var r = await api('card/' + encodeURIComponent(s.code) + '/included', { method: 'POST', body: fd });
+            s.info = Object.assign({}, s.info, { photos: r.photos });
+            await saveSend(s);
+            $('tw-inc').close();
+        } catch (err) {
+            $('tw-inc-bad').textContent = err instanceof Refused ? err.message : 'No internet, so it was not saved. Try again.';
+            $('tw-inc-bad').hidden = false;
+        }
+        save.disabled = false;
+        drawSends();
     });
 
     async function drop(code) {
@@ -849,14 +891,14 @@
                     var mine = left.filter(function (p) { return p.code === s.code; });
                     s.strip = mine.slice(0, 14).map(function (p) { return URL.createObjectURL(p.blob); });
                     if (s.done + mine.length < s.total) {   // closed before the card was read to the end
-                        s.mailError = many(s.total - s.done - mine.length, 'photo') + ' had not been read from the card yet. Choose the card again to send the rest.';
+                        s.note = many(s.total - s.done - mine.length, 'photo') + ' had not been read from the card yet. Choose the card again to send the rest.';
                         s.total = s.done + mine.length;
                     }
                     return s;
                 });
                 photos = left.map(function (p) { return { id: p.id, code: p.code, key: p.key, name: p.name, state: 'ready' }; })
                     .filter(function (p) { return sends.some(function (s) { return s.code === p.code; }); });
-                sends = sends.filter(function (s) { return s.total || s.mailError; });
+                sends = sends.filter(function (s) { return s.total || s.note; });
             } catch (e) { db = null; }
         }
         paint();

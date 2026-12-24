@@ -26,6 +26,9 @@ class TwellerFlow2_Card_Upload {
         register_rest_route( $ns, '/card/(?P<code>[a-zA-Z0-9\-]+)/arrange', array(
             'methods' => 'POST', 'callback' => array( __CLASS__, 'rest_arrange' ), 'permission_callback' => $admin,
         ) );
+        register_rest_route( $ns, '/card/(?P<code>[a-zA-Z0-9\-]+)/included', array(
+            'methods' => 'POST', 'callback' => array( 'TwellerFlow2_Studio', 'rest_included' ), 'permission_callback' => $admin,
+        ) );
     }
 
     /** The bookings to choose from, newest first. */
@@ -68,9 +71,30 @@ class TwellerFlow2_Card_Upload {
             'count'     => count( $keys ) + count( $names ),
             'emailed'   => (bool) $sum['ready'],
             'submitted' => (bool) $sum['submitted'] && ( $keys || $names ),
+            'photos'    => TwellerFlow2_Studio::included_info( $session ),
+            'mail'      => self::mail( $session ),
             'has_email' => ! empty( $session->client_email ),
             'page'      => TwellerFlow2_Culling::get_culling_page_url( $session->tracking_code ),
         ) );
+    }
+
+    /**
+     * The last "choose your photos" email, from the website's own log: who it
+     * went to, when, and whether the website's mailer took it. Null when none.
+     */
+    public static function mail( $session ) {
+        $ready = (string) get_option( 'tweller_culling_ready_' . $session->id, '' );
+        if ( ! strtotime( $ready ) ) return null;
+        global $wpdb;
+        // The page is opened to the client just before the email goes out
+        $row = $wpdb->get_row( $wpdb->prepare(
+            "SELECT recipient, status, sent_at FROM {$wpdb->prefix}" . TWELLER_FLOW_2_TABLE_NOTIFICATIONS . "
+             WHERE session_id = %d AND body LIKE %s AND sent_at BETWEEN %s AND %s ORDER BY id DESC LIMIT 1",
+            $session->id, '%' . $wpdb->esc_like( 'code=' . $session->tracking_code ) . '%',
+            gmdate( 'Y-m-d H:i:s', strtotime( $ready ) - 5 ), gmdate( 'Y-m-d H:i:s', strtotime( $ready ) + 5 * MINUTE_IN_SECONDS )
+        ) );
+        if ( ! $row ) return null;
+        return array( 'ok' => $row->status === 'sent', 'to' => $row->recipient, 'at' => mysql2date( 'g:i a, j F', $row->sent_at ) );
     }
 
     /** Photos go up several at once, so put them back in the order they were taken. */

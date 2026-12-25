@@ -283,6 +283,17 @@ end
 
 -- ─────────────────────────────────────────── matching picks to photos
 
+--- Photos this plug-in marked as belonging to a shoot. Lightroom only finds every
+--- photo that has the field at all, so the shoot is picked out here.
+function Common.photosOfShoot( catalog, code )
+    local list = {}
+    if not code or code == '' then return list end
+    for _, ph in ipairs( catalog:findPhotosWithProperty( _PLUGIN.id, 'sessionCode' ) or {} ) do
+        if ph:getPropertyForPlugin( _PLUGIN, 'sessionCode' ) == code then list[ #list + 1 ] = ph end
+    end
+    return list
+end
+
 --- Every catalog photo that could belong to the shoot: its RAW and JPG folders,
 --- photos tagged with its code, and (optionally) the folders/collections selected
 --- in the Library (for shoots imported from the card).
@@ -301,7 +312,7 @@ function Common.candidatePhotos( catalog, s, includeActiveSources )
         end
     end
     if s.code and s.code ~= '' then
-        add( catalog:findPhotosWithProperty( _PLUGIN.id, 'sessionCode', s.code ) )
+        add( Common.photosOfShoot( catalog, s.code ) )
     end
     if includeActiveSources then
         for _, src in ipairs( catalog:getActiveSources() or {} ) do

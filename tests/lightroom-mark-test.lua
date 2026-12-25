@@ -7,32 +7,38 @@ local function ok( c, m ) print( ( c and 'PASS ' or 'FAIL ' ) .. m ); if not c t
 _PLUGIN = { id = 'p' }
 local prefs, said, reply = { apiKey = 'k', siteUrl = 'https://x.test' }, '', ''
 local catalogPhotos, shown, byId, searches = {}, {}, 0, {}
+local cols, writing, born, busy = {}, false, {}, nil
+local function mustWrite() if not writing then error( 'needs write access' ) end end
 local function photo( name, taken, preserved )
     byId = byId + 1
     local p = { localIdentifier = byId, raw = {}, prop = {}, sets = 0 }
     function p:getRawMetadata( k ) if k == 'dateTimeOriginalISO8601' then return taken end return self.raw[ k ] end
     function p:getFormattedMetadata( k ) if k == 'fileName' then return name elseif k == 'preservedFileName' then return preserved end end
-    function p:setRawMetadata( k, v ) self.raw[ k ] = v; self.sets = self.sets + 1 end
-    function p:setPropertyForPlugin( _, k, v ) self.prop[ k ] = v end
+    function p:setRawMetadata( k, v ) mustWrite(); self.raw[ k ] = v; self.sets = self.sets + 1 end
+    function p:setPropertyForPlugin( _, k, v ) mustWrite(); self.prop[ k ] = v end
     function p:getPropertyForPlugin( _, k ) return self.prop[ k ] end
     function p:addKeyword( w ) self.kw = w end
     return p
 end
-local cols = {}
 local function collection( name, parent )
     local id = ( parent and parent.id .. '/' or '' ) .. name
-    cols[ id ] = cols[ id ] or { id = id, list = {}, getPhotos = function( c ) return c.list end,
+    mustWrite(); if not cols[ id ] then born[ id ] = true end
+    cols[ id ] = cols[ id ] or { id = id, list = {}, getPhotos = function( c ) if born[ id ] and writing then error( 'not saved yet' ) end return c.list end,
         addPhotos = function( c, l ) for _, x in ipairs( l ) do c.list[ #c.list + 1 ] = x end end, removePhotos = function( c ) c.list = {} end }
     return cols[ id ]
 end
 local catalog = {
-    withWriteAccessDo = function( _, _, fn ) fn() end,
+    withWriteAccessDo = function( _, _, fn ) writing, born = true, {}; fn(); writing = false; return busy or 'executed' end,
     findPhotos = function( _, q ) searches[ #searches + 1 ] = q.searchDesc; return catalogPhotos end,
     getMultipleSelectedOrAllPhotos = function() return shown end,
-    findPhotosWithProperty = function( _, _, k, v ) local l = {}; for _, p in ipairs( catalogPhotos ) do if p.prop[ k ] == v then l[ #l + 1 ] = p end end return l end,
+    -- The third one is a field version, not a value to look for
+    findPhotosWithProperty = function( _, id, k, version )
+        if version ~= nil and type( version ) ~= 'number' then error( 'LrCatalog:findPhotosWithProperty: optFieldVersion parameter is not a number' ) end
+        local l = {}; for _, p in ipairs( catalogPhotos ) do if p.prop[ k ] then l[ #l + 1 ] = p end end return l
+    end,
     createCollectionSet = function( _, n, p ) return collection( n, p ) end,
     createCollection = function( _, n, p ) return collection( n, p ) end,
-    createKeyword = function( _, n ) return n end,
+    createKeyword = function( _, n ) mustWrite(); if born[ n ] then return nil end born[ n ] = true; return n end,   -- nil for one made in this same step
     setActiveSources = function( _, s ) shown.source = s[1] end,
 }
 local lib = {
@@ -42,6 +48,7 @@ local lib = {
     LrFileUtils = { exists = function() return false end },
     LrTasks = { pcall = pcall, startAsyncTask = function( fn ) fn() end },
     LrDialogs = { message = function( t, m, s ) said = t .. ' | ' .. tostring( m ) .. ' | ' .. tostring( s ) end },
+    LrProgressScope = function() return { setCaption = function() end, setPortionComplete = function() end, done = function() end } end,
     LrApplication = { activeCatalog = function() return catalog end },
     LrHttp = { get = function() return reply, { status = 200 } end },
 }
@@ -79,6 +86,16 @@ reply = session( P1 )
 dofile( DIR .. 'MarkPicksMenu.lua' )
 ok( kia.prop.clientPick == 'Included #1', 'matched by day when there is no time, and by the name before it was renamed' )
 ok( raw2.prop.clientPick == '' and raw2.raw.pickStatus == 0 and raw1.raw.rating == 5, 'a pick the client dropped is unmarked' )
+
+ok( raw1.prop.clientPick == 'Included #1', 'marking one client leaves the picks of another alone' )
+prefs.keywordBackdrops, raw1.prop, raw2.prop = true, {}, {}
+reply = session( P1 .. ',' .. P2:gsub( '"backdrop":""', '"backdrop":"winter-lodge"' ) )
+dofile( DIR .. 'MarkPicksMenu.lua' )
+ok( raw1.kw == 'Winter Lodge' and raw2.kw == 'Winter Lodge', 'two photos with the same backdrop both get its keyword' )
+busy, raw1.prop = 'aborted', {}
+dofile( DIR .. 'MarkPicksMenu.lua' )
+ok( said:find( 'Lightroom was busy', 1, true ), 'says so when Lightroom was too busy to mark anything' )
+busy, prefs.keywordBackdrops, reply = nil, false, session( P1 )
 
 catalog.findPhotos = function() error( 'no such search' ) end
 raw1.prop, raw1.raw, shown = {}, {}, { raw1 }

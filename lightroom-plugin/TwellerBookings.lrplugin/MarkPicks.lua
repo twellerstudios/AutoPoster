@@ -9,6 +9,7 @@
 ]]
 local LrApplication = import 'LrApplication'
 local LrDialogs     = import 'LrDialogs'
+local LrProgressScope = import 'LrProgressScope'
 local LrTasks       = import 'LrTasks'
 
 local Common = require 'Common'
@@ -89,7 +90,7 @@ local function match( s, pick, photos )
 end
 
 --- Marks everything it can. Returns a list of { who, picks, matched, new, extra, cleared, err }, or nil and why.
-function Mark.run()
+function Mark.run( progress )
     local data, err = Common.get( '/studio/picks', { days = 90 } )
     if not data then return nil, err end
     local catalog = LrApplication.activeCatalog()
@@ -97,9 +98,12 @@ function Mark.run()
     for _, s in ipairs( data.sessions or {} ) do
         for day in pairs( daysOf( s ) ) do days[ day ] = true end
     end
+    progress:setCaption( 'Looking for the photos in Lightroom' )
     local photos = photosOf( catalog, days )
     local out = {}
-    for _, s in ipairs( data.sessions or {} ) do
+    for i, s in ipairs( data.sessions or {} ) do
+        progress:setCaption( tostring( s.client_name ) )
+        progress:setPortionComplete( i - 1, #data.sessions )
         local found = {}
         for _, p in ipairs( s.picks ) do
             local photo = match( s, p, photos )
@@ -155,7 +159,14 @@ function Mark.menu()
     if Common.trim( Common.prefs().apiKey ) == '' then
         return Common.alert( TITLE, 'Set the website and API key in Plug-in Manager first.', 'warning' )
     end
-    local rows, err = Mark.run()
+    local progress = LrProgressScope { title = TITLE }
+    progress:setCaption( 'Asking the website who has chosen' )
+    local fine, rows, err = LrTasks.pcall( Mark.run, progress )
+    progress:done()
+    if not fine then
+        Common.log( 'Mark Client Picks: ' .. tostring( rows ) )
+        return Common.alert( TITLE, 'Something went wrong: ' .. tostring( rows ), 'critical' )
+    end
     if not rows then return Common.alert( TITLE, err, 'critical' ) end
     if #rows == 0 then
         return Common.alert( TITLE, 'No client has sent their choices in the last 90 days. Run this again when one has.' )

@@ -6,7 +6,7 @@ INSTALL / UPDATE:
    folder it runs from. Then close Lightroom.
 2. In that place, copy the old "TwellerBookings.lrplugin" folder somewhere else
    as a backup, delete it, and put this one there with the same name.
-3. Open Lightroom. Plug-in Manager should say Tweller Bookings + Studio 3.4.
+3. Open Lightroom. Plug-in Manager should say Tweller Bookings + Studio 3.4.1.
    Your website, API key and Photos folder are still filled in; click
    Test connection to check.
 Keep only one Tweller Bookings in the list: they share one set of settings, so

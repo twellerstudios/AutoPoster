@@ -32,14 +32,29 @@ function Picks.apply( s, data, useSelection, who, found )
         found = {}
         for frame, photo in pairs( matched ) do found[ #found + 1 ] = { pick = pickBy[ frame ], photo = photo, mark = true } end
     end
-    local previously = catalog:findPhotosWithProperty( _PLUGIN.id, 'sessionCode', s.code ) or {}
+    local previously = Common.photosOfShoot( catalog, s.code )
     local keywordOn = Common.prefs().keywordBackdrops
 
     local cols, nMatched, nExtra, nNew, cleared = nil, 0, 0, 0, 0
+    local keywords, oldPicks = {}, {}
+    -- Collections and keywords first, on their own: Lightroom can only use them fully once they are saved
+    local function write( what, fn )
+        local status = catalog:withWriteAccessDo( what, fn, { timeout = 60 } )
+        if status and status ~= 'executed' then error( 'Lightroom is busy', 0 ) end
+    end
     local ok, werr = LrTasks.pcall( function()
-        catalog:withWriteAccessDo( 'Tweller Studio: client picks for ' .. who, function()
+        write( 'Tweller Studio: collections for ' .. who, function()
             cols = Common.ensureCollections( catalog, s.raw_dir and s or { date = s.date or '', client = who } )
-            local parentKw = keywordOn and catalog:createKeyword( 'Tweller backdrop', {}, false, nil, true ) or nil
+            local parent = keywordOn and catalog:createKeyword( 'Tweller backdrop', {}, false, nil, true ) or nil
+            for _, hit in ipairs( parent and found or {} ) do
+                local b = hit.pick.backdrop
+                if b and b ~= '' and b ~= 'as-shot' and not keywords[ titleCase( b ) ] then
+                    keywords[ titleCase( b ) ] = catalog:createKeyword( titleCase( b ), {}, false, parent, true )
+                end
+            end
+        end )
+        oldPicks = cols.picks:getPhotos() or {}
+        write( 'Tweller Studio: client picks for ' .. who, function()
             local picked, pickedIds, here = {}, {}, {}
             for _, hit in ipairs( found ) do
                 local p, photo = hit.pick, hit.photo
@@ -59,7 +74,7 @@ function Picks.apply( s, data, useSelection, who, found )
                 if p.backdrop and p.backdrop ~= '' and p.backdrop ~= 'as-shot' then
                     local name = titleCase( p.backdrop )
                     photo:setPropertyForPlugin( _PLUGIN, 'backdrop', name )
-                    if parentKw then photo:addKeyword( catalog:createKeyword( name, {}, false, parentKw, true ) ) end
+                    if keywords[ name ] then photo:addKeyword( keywords[ name ] ) end
                 elseif p.backdrop == 'as-shot' then
                     photo:setPropertyForPlugin( _PLUGIN, 'backdrop', 'Keep as shot' )
                 end
@@ -81,10 +96,9 @@ function Picks.apply( s, data, useSelection, who, found )
                     cleared = cleared + 1
                 end
             end
-            local old = cols.picks:getPhotos()
-            if #old > 0 then cols.picks:removePhotos( old ) end
+            if #oldPicks > 0 then cols.picks:removePhotos( oldPicks ) end
             if #picked > 0 then cols.picks:addPhotos( picked ) end
-        end, { timeout = 60 } )
+        end )
     end )
     local missing = {}
     for _, frame in ipairs( frames ) do

@@ -37,5 +37,5 @@ return {
         { title = 'Tweller Studio: Studio Sync on / off',   file = 'StudioAuto.lua' },
     },
 
-    VERSION = { major = 3, minor = 4, revision = 0 },
+    VERSION = { major = 3, minor = 4, revision = 1 },
 }
